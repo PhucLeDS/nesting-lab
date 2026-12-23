@@ -204,13 +204,10 @@ impl Config {
         if !known.contains(&self.finish.as_slice()) {
             return Err(format!("unsupported finish {:?}", self.finish));
         }
-        if self.has(RelaxAnneal) || self.has(Portfolio) {
-            if spare {
-                return Err("spare_time does not work with this finish yet".into());
-            }
-            if !self.relax.as_ref().is_some_and(RelaxOptions::valid) {
-                return Err("this finish needs valid relax settings".into());
-            }
+        if (self.has(RelaxAnneal) || self.has(Portfolio))
+            && !self.relax.as_ref().is_some_and(RelaxOptions::valid)
+        {
+            return Err("this finish needs valid relax settings".into());
         }
         if self.has(Portfolio) {
             let lanes = |p: &self::Portfolio| ![p.relax_anneal, p.anneal, p.tempering].contains(&0);
@@ -1206,14 +1203,12 @@ mod tests {
     }
 
     const PLAN_W2: &str = include_str!("../bench/plan_w2_4cpu.json");
-    /// Not decided yet, and refused until then.
-    const LATER: [&str; 1] = ["PZ"];
 
     fn configs(plan: &str) -> Vec<Config> {
         let plan: serde_json::Value = serde_json::from_str(plan).unwrap();
         let codes = plan["codes"].as_array().unwrap().iter();
         codes
-            .filter(|c| c["exe"] == "new" && !LATER.contains(&c["id"].as_str().unwrap()))
+            .filter(|c| c["exe"] == "new")
             .map(|code| {
                 let mut cfg = plan["common_config"].clone();
                 cfg["code"] = code["id"].clone();
@@ -1273,9 +1268,32 @@ mod tests {
             assert_eq!([tuning.eps, tuning.snd_t0], [ratio; 2]);
             assert_eq!(format!("{:?}", (tuned, after)), format!("{plain:?}"));
         }
-        for code in ["MA", "CA", "CS", "CY"] {
+        for code in ["MA", "TM", "CA", "CS", "CY"] {
             let (opts, after) = config(code).plan().unwrap();
             assert_eq!((opts.strategy, after), (Strategy::A, After::Shelf));
+        }
+    }
+
+    /// The combined codes get the tiles of HT and all else from their base.
+    #[test]
+    fn combined_codes_differ_from_their_base_by_one_setting() {
+        let tuning = config("HT").options().unwrap().cell_tuning;
+        assert!(tuning.is_some());
+        for (code, base) in [("TM", "MA"), ("TP", "PA"), ("PZ", "PA")] {
+            let (mut cfg, mut base) = (config(code), config(base));
+            assert_eq!(cfg.cell_tuning, CellTuning::Tuned);
+            let (mut opts, after) = cfg.plan().unwrap();
+            assert_eq!(opts.cell_tuning.take(), tuning, "{code}");
+            let plan = base.plan().unwrap();
+            assert_eq!(format!("{:?}", (opts, after)), format!("{plan:?}"));
+
+            cfg.cell_tuning = CellTuning::Default;
+            if code == "PZ" {
+                assert_eq!(cfg.finish, [Finish::Squeeze, Finish::Portfolio]);
+                cfg.finish.clone_from(&base.finish);
+            }
+            base.code = code.into();
+            assert_eq!(format!("{cfg:?}"), format!("{base:?}"));
         }
     }
 

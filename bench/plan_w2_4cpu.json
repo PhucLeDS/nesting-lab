@@ -91,6 +91,41 @@
    "to": "HE"
   },
   {
+   "ask": "Thêm CAD chạy song song vào HT?",
+   "from": "HT",
+   "to": "TM"
+  },
+  {
+   "ask": "Thêm CAD trong giờ thừa vào HT?",
+   "from": "HT",
+   "to": "TP"
+  },
+  {
+   "ask": "Viên của HT giúp MA?",
+   "from": "MA",
+   "to": "TM"
+  },
+  {
+   "ask": "Viên của HT giúp PA?",
+   "from": "PA",
+   "to": "TP"
+  },
+  {
+   "ask": "Ba cách nén hơn luyện kim thường trong TP?",
+   "from": "TP",
+   "to": "PZ"
+  },
+  {
+   "ask": "HT cộng CAD song song so với HPFN gốc?",
+   "from": "H0",
+   "to": "TM"
+  },
+  {
+   "ask": "HT cộng CAD giờ thừa so với HPFN gốc?",
+   "from": "H0",
+   "to": "TP"
+  },
+  {
    "ask": "Dựng CAD hai chiều hơn một chiều?",
    "from": "CA",
    "to": "CY"
@@ -109,11 +144,6 @@
    "ask": "Gradient rồi luyện kim hơn luyện kim thường?",
    "from": "CA",
    "to": "CG"
-  },
-  {
-   "ask": "Gộp mọi cải tiến vào giờ thừa?",
-   "from": "PA",
-   "to": "PZ"
   },
   {
    "ask": "Bản gộp so với HPFN gốc?",
@@ -480,6 +510,37 @@
    }
   },
   {
+   "id": "TM",
+   "label": "như MA, viên chỉnh Sparrow kiểu BOLT",
+   "exe": "new",
+   "sparrow": true,
+   "config": {
+    "source": "both",
+    "finish": [
+     "squeeze",
+     "anneal"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned"
+   }
+  },
+  {
+   "id": "TP",
+   "label": "như PA, viên chỉnh Sparrow kiểu BOLT",
+   "exe": "new",
+   "sparrow": true,
+   "config": {
+    "source": "hpfn",
+    "finish": [
+     "squeeze",
+     "anneal"
+    ],
+    "forbid_sparrow": false,
+    "spare_time": "cad",
+    "cell_tuning": "tuned"
+   }
+  },
+  {
    "id": "CG",
    "label": "CAD thuần, gradient rồi luyện kim",
    "exe": "new",
@@ -526,7 +587,7 @@
   },
   {
    "id": "PZ",
-   "label": "HPFN trọn vẹn, rồi CAD hai chiều + ba cách nén",
+   "label": "như TP, nén bằng ba cách chia luồng",
    "exe": "new",
    "sparrow": true,
    "config": {
@@ -537,9 +598,9 @@
     ],
     "forbid_sparrow": false,
     "spare_time": "cad",
+    "cell_tuning": "tuned",
     "cad_axes": [
-     "x",
-     "y"
+     "x"
     ]
    }
   }
