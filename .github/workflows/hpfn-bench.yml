@@ -6,12 +6,16 @@ on:
       plan:
         description: Smoke test first, then the full study
         type: choice
-        options: [plan_smoke_4cpu, plan_v5_4cpu]
-        default: plan_smoke_4cpu
+        options: [plan_w2_smoke_4cpu, plan_w2_4cpu, plan_final100_4cpu, plan_smoke_4cpu, plan_v5_4cpu]
+        default: plan_w2_smoke_4cpu
       ref_commit:
         description: Tag or commit of the untouched HPFN source
         required: true
         default: hpfn-orig
+      codes:
+        description: Codes to run, always with H0,HR. Leave "all" for every code
+        required: true
+        default: all
 permissions:
   contents: read
 defaults:
@@ -19,6 +23,7 @@ defaults:
     shell: bash
 env:
   PLAN: bench/${{ inputs.plan }}.json
+  CODES: ${{ inputs.codes }}
 
 jobs:
   prepare:
@@ -63,7 +68,9 @@ jobs:
           name: bins
           path: bins
       - run: bash bench/crypt.sh open bench/data.enc data
-      - run: bash bench/run_part.sh "$PLAN" bins data run --files ${{ matrix.file }}
+      - run: |
+          pick=(); [ "$CODES" = all ] || pick=(--codes "$CODES")
+          bash bench/run_part.sh "$PLAN" bins data run --files ${{ matrix.file }} "${pick[@]}"
       - name: Pack results
         if: always()
         run: bash bench/crypt.sh pack run runs-${{ matrix.file }}.enc
@@ -94,6 +101,7 @@ jobs:
           for f in enc/*.enc; do
             d=runs/$(basename "$f" .enc); bash bench/crypt.sh open "$f" "$d"; args+=(--run "$d")
           done
+          [ "$CODES" = all ] || args+=(--codes "$CODES")
           python3 bench/hpfn_lab.py report "${args[@]}" --out report
           cat report/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7

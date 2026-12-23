@@ -3,7 +3,8 @@
 //! if construction stalls, and recheck shutdown latency on larger instances.
 use crate::{
     Instance, Placement, Solution,
-    engine::{Angles, StripJob, StripResult, parse_angles, solve_strip, sparrow_overrides},
+    cad::Axis,
+    engine::{Angles, StripJob, StripResult, Tuning, parse_angles, solve_strip, sparrow_overrides},
     geom::{Bounds, rotate},
     io::emit,
     pitch, shelf,
@@ -108,6 +109,9 @@ pub struct Options {
     /// Rotations for tiles and doubling, continuous or comma-separated degrees.
     #[arg(long, default_value = "continuous", value_parser = parse_angles)]
     pub cell_angles: Angles,
+    /// Sparrow settings for tiles and doubling. `None` keeps its defaults.
+    #[arg(skip)]
+    pub cell_tuning: Option<Tuning>,
     /// Override --cell-angles for extra seeds on spare tile lanes.
     #[arg(long, value_parser = parse_angles)]
     pub seed_angles: Option<Angles>,
@@ -166,6 +170,7 @@ impl Default for Options {
             cell_seeds: 1,
             tile_unit: TileUnit::Auto,
             cell_angles: Angles::Continuous,
+            cell_tuning: None,
             seed_angles: None,
             max_k: 4,
             double: 0,
@@ -1130,6 +1135,7 @@ impl Search<'_> {
                         seed: lane as u64 + 1 + 100 * level as u64,
                         cancel: self.cancel.clone(),
                         target_length: None,
+                        tuning: self.opts.cell_tuning,
                         ..Default::default()
                     }
                 },
@@ -1204,6 +1210,7 @@ impl Search<'_> {
                 workers: self.opts.lane_workers,
                 seed: jobs[i].1,
                 cancel: self.cancel.clone(),
+                tuning: self.opts.cell_tuning,
                 ..Default::default()
             },
             |i, strip| {
@@ -1633,7 +1640,7 @@ impl Search<'_> {
             if self.stopped() || Instant::now() >= end {
                 break;
             }
-            if !self.squeeze_strip(best, target, warm, end, round) {
+            if !self.squeeze_strip(best, target, Axis::X, warm, end, round) {
                 break;
             }
         }
@@ -1641,11 +1648,12 @@ impl Search<'_> {
     }
 
     /// Press one strip of `target` sets onto the sheet before `end`. The strip
-    /// must start at x = 0 and be free of overlap.
+    /// must start at x = 0 on the sheet of its axis and be free of overlap.
     pub(crate) fn squeeze_strip(
         &self,
         best: &BestStore,
         target: usize,
+        axis: Axis,
         warm: Solution,
         end: Instant,
         round: usize,
@@ -1653,14 +1661,15 @@ impl Search<'_> {
         let debug = std::env::var_os("HPFN_DEBUG").is_some();
         let lanes = self.opts.threads.saturating_sub(1).clamp(1, VARIANTS.len());
         let end = end.min(self.stop);
-        let len = extent(&self.inst, &warm).1;
-        let need = len - self.inst.l;
+        let sheet = axis.sheet(&self.inst);
+        let len = extent(&sheet, &warm).1;
+        let need = len - sheet.l;
         let ratio = need / len;
         let cancel = Arc::new(AtomicBool::new(false));
         *self.attempt.lock().unwrap() = cancel.clone();
         let offer = |solution| {
             let inst = self.inst.clone();
-            let check = move || checked(&inst, solution);
+            let check = move || checked(&inst, axis.restore(&inst, solution));
             let Some(Ok(candidate)) = before(self.drain_until, &self.live_lanes, check) else {
                 return false;
             };
@@ -1685,7 +1694,7 @@ impl Search<'_> {
         let warm = Arc::new(warm);
         let (tx, rx) = mpsc::channel();
         for (i, variant) in VARIANTS.iter().take(lanes).enumerate() {
-            let inst = self.inst.clone();
+            let inst = sheet.clone();
             let warm = warm.clone();
             let cancel = cancel.clone();
             let global = self.cancel.clone();
@@ -1880,16 +1889,24 @@ fn cutoffs(start: Instant, budget: Duration) -> Result<(Instant, Instant), Strin
 }
 
 fn run(inst: &Instance, opts: &Options, start: Instant, engine: Engine) -> Result<Outcome, String> {
-    run_with(inst, opts, start, engine, |_, _| Ok(()))
+    run_with(inst, opts, start, engine, After::Squeeze, |_, _| Ok(()))
 }
 
-/// `run` with an extra search step right after the shelf layout. The phases
-/// that follow still obey `opts`: strategy A without a race skips them all.
+/// The phase that an extra step of `run_with` follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum After {
+    Shelf,
+    Squeeze,
+}
+
+/// `run` with an extra search step. All other phases still obey `opts`:
+/// strategy A without a race skips everything between shelf and validation.
 pub(crate) fn run_with(
     inst: &Instance,
     opts: &Options,
     start: Instant,
     engine: Engine,
+    after: After,
     step: impl FnOnce(&mut Search, &BestStore) -> Result<(), String>,
 ) -> Result<Outcome, String> {
     if !(1..=8).contains(&opts.max_k) {
@@ -1989,7 +2006,12 @@ pub(crate) fn run_with(
     .flatten()
     .unwrap_or_else(|| checked(inst, Solution::default()))?;
     let best = BestStore::new(start, shelf_n, shelf.clone());
-    step(&mut search, &best)?;
+    let mut step = Some(step);
+    if after == After::Shelf
+        && let Some(step) = step.take()
+    {
+        step(&mut search, &best)?;
+    }
     let mut b_n = 0;
     if opts.strategy != Strategy::A && !search.stopped() {
         opts.publish("cells", shelf_n);
@@ -2012,6 +2034,9 @@ pub(crate) fn run_with(
     }
     if opts.squeeze_secs > 0. && opts.strategy != Strategy::A && !search.stopped() {
         search.squeeze(&best, squeeze_budget);
+    }
+    if let Some(step) = step.take() {
+        step(&mut search, &best)?;
     }
     let attempts = if opts.strategy != Strategy::B && opts.race_secs != Some(0.) {
         #[cfg(test)]
@@ -4534,6 +4559,15 @@ mod tests {
             lane_workers: 3,
             pitch: false,
             warm: Warm::Tiling,
+            cell_tuning: Some(Tuning {
+                iter_no_imprv_limit: 100,
+                strike_limit: 2,
+                n_container_samples: 80,
+                n_focussed_samples: 40,
+                narrow_concavity_cutoff: [0.01; 2],
+                eps: 0.005,
+                snd_t0: 0.005,
+            }),
             ..Default::default()
         };
         let mut search = double_search(&inst, &opts, |_, job| {
@@ -4558,6 +4592,7 @@ mod tests {
         jobs.sort_by_key(|j| j.seed);
         assert_eq!(jobs.len(), 8);
         assert!(jobs.iter().all(|job| job.stall_secs == opts.stall_secs));
+        assert!(jobs.iter().all(|job| job.tuning == opts.cell_tuning));
         for (i, job) in jobs[2..].iter().enumerate() {
             let level = i / 3 + 1;
             let (n, width, step) = if level == 1 {

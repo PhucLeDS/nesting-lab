@@ -23,6 +23,7 @@ use jagua_rs::{
     },
 };
 use rand::{SeedableRng, rngs::Xoshiro256PlusPlus};
+use serde::Deserialize;
 use sparrow::{
     config::{DEFAULT_SPARROW_CONFIG, SparrowConfig, SplitMode},
     optimizer::{optimize, separator::Separator},
@@ -96,6 +97,36 @@ pub fn parse_angles(value: &str) -> Result<Angles, String> {
         .map(Angles::Discrete)
 }
 
+/// Sparrow search settings for tiles, in place of its own defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tuning {
+    pub iter_no_imprv_limit: usize,
+    pub strike_limit: usize,
+    pub n_container_samples: usize,
+    pub n_focussed_samples: usize,
+    pub narrow_concavity_cutoff: [f32; 2],
+    /// Not used: a constant in the vendored Sparrow (0.01).
+    pub eps: f32,
+    /// Not used: a constant in the vendored Sparrow (0.01).
+    pub snd_t0: f32,
+}
+
+impl Tuning {
+    fn apply(&self, cfg: &mut SparrowConfig) {
+        for sep in [
+            &mut cfg.expl_cfg.separator_config,
+            &mut cfg.cmpr_cfg.separator_config,
+        ] {
+            sep.iter_no_imprv_limit = self.iter_no_imprv_limit;
+            sep.strike_limit = self.strike_limit;
+            sep.sample_config.n_container_samples = self.n_container_samples;
+            sep.sample_config.n_focussed_samples = self.n_focussed_samples;
+        }
+        cfg.narrow_concavity_cutoff_ratio = Some(self.narrow_concavity_cutoff.into());
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StripJob {
     pub n_sets: u32,
@@ -109,6 +140,8 @@ pub struct StripJob {
     pub cancel: Arc<AtomicBool>,
     pub warm_start: Option<Vec<Placement>>,
     pub target_length: Option<f64>,
+    /// Only for jobs without a target length.
+    pub tuning: Option<Tuning>,
 }
 
 impl Default for StripJob {
@@ -126,6 +159,7 @@ impl Default for StripJob {
             cancel: Arc::new(AtomicBool::new(false)),
             warm_start: None,
             target_length: None,
+            tuning: None,
         }
     }
 }
@@ -709,6 +743,9 @@ fn strip(inst: &Instance, job: &StripJob, keep_warm: bool) -> Result<StripResult
             }
         }
     } else {
+        if let Some(tuning) = &job.tuning {
+            tuning.apply(&mut cfg);
+        }
         sparrow_overrides()?.apply(&mut cfg)?;
     }
     if keep_warm {
@@ -822,6 +859,44 @@ mod tests {
         io::{emit, read_instance},
         validate::{Mode, validate},
     };
+
+    #[test]
+    fn tuning_changes_both_phases_and_nothing_else() {
+        let numbers = |cfg: &SparrowConfig| {
+            [
+                &cfg.expl_cfg.separator_config,
+                &cfg.cmpr_cfg.separator_config,
+            ]
+            .map(|s| {
+                let c = &s.sample_config;
+                let samples = [
+                    c.n_container_samples,
+                    c.n_focussed_samples,
+                    c.n_coord_descents,
+                ];
+                (s.iter_no_imprv_limit, s.strike_limit, samples)
+            })
+        };
+        let mut cfg = DEFAULT_SPARROW_CONFIG;
+        assert_eq!(
+            numbers(&cfg),
+            [(200, 3, [50, 25, 3]), (100, 5, [50, 25, 3])]
+        );
+        assert_eq!(cfg.narrow_concavity_cutoff_ratio, Some((0.01, 0.01)));
+        assert_eq!(StripJob::default().tuning, None);
+        let tuning = Tuning {
+            iter_no_imprv_limit: 100,
+            strike_limit: 2,
+            n_container_samples: 80,
+            n_focussed_samples: 40,
+            narrow_concavity_cutoff: [0.01; 2],
+            eps: 0.005,
+            snd_t0: 0.005,
+        };
+        tuning.apply(&mut cfg);
+        assert_eq!(numbers(&cfg), [(100, 2, [80, 40, 3]); 2]);
+        assert_eq!(cfg.narrow_concavity_cutoff_ratio, Some((0.01, 0.01)));
+    }
 
     #[test]
     fn stall_uses_the_later_clock_and_includes_the_boundary() {

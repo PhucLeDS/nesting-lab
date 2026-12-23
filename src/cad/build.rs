@@ -2,7 +2,7 @@
 //! plain leftmost filling, repeated with small changes to the recipe. The
 //! ladder keeps the shortest strip per set count, even beyond the sheet.
 use super::{
-    CadOptions, Clock, Rng,
+    Axis, CadOptions, Clock, Rng,
     grid::{Facing, Sheet},
     parallel,
     pattern::{self, Pattern},
@@ -24,6 +24,8 @@ const PLAN_LENGTH_MM: f64 = 6000.;
 /// Lower the goal when it is still this much too long after this many builds.
 const GIVE_UP_LENGTH_MM: f64 = 6480.;
 const GIVE_UP_BUILDS: usize = 40;
+/// Keeps the seeds of the workers on two axes apart.
+const AXIS_SEED: u64 = 10_000;
 /// Only types below this area may move in and out of the knapsack.
 const LOOSE_MAX_MM2: f64 = 30_000.;
 const BIAS_SPREAD: f64 = 0.12;
@@ -61,9 +63,13 @@ struct Band {
 
 /// Everything about the pieces that construction reads and never changes.
 pub struct Kit {
+    pub axis: Axis,
+    /// The sheet as this axis sees it.
     pub inst: Arc<Instance>,
     pub shapes: Arc<Vec<Shape>>,
     opts: CadOptions,
+    /// Turns config lengths along the strip into the same share of this sheet.
+    scale: f64,
     bands: Vec<Vec<Band>>,
     facings: Vec<Vec<Facing>>,
 }
@@ -157,15 +163,16 @@ fn keep_fitting(mut all: Vec<Facing>, width: f64) -> Vec<Facing> {
 }
 
 impl Kit {
+    /// One kit per axis, all from the same patterns.
     pub fn new(
-        inst: Arc<Instance>,
+        sheets: &[(Axis, Arc<Instance>)],
         shapes: Arc<Vec<Shape>>,
         opts: &CadOptions,
         alternate: bool,
         threads: usize,
         seed: u64,
         clock: Clock,
-    ) -> Self {
+    ) -> Vec<Self> {
         let made = parallel(shapes.len(), threads, |i| {
             let shape = &shapes[i];
             let mut found = pattern::find(
@@ -180,19 +187,36 @@ impl Kit {
             found.sort_by(|a, b| {
                 (b.pieces.cmp(&a.pieces)).then(b.density(shape).total_cmp(&a.density(shape)))
             });
-            (
-                bands(shape, &found, inst.w),
-                facings(shape, &found, alternate, inst.w),
-            )
+            let on = |width| {
+                (
+                    bands(shape, &found, width),
+                    facings(shape, &found, alternate, width),
+                )
+            };
+            sheets.iter().map(|(_, s)| on(s.w)).collect::<Vec<_>>()
         });
-        let (bands, facings) = made.into_iter().unzip();
-        Self {
-            inst,
-            shapes,
-            opts: opts.clone(),
-            bands,
-            facings,
+        let mut kits: Vec<_> = sheets
+            .iter()
+            .map(|(axis, inst)| Self {
+                axis: *axis,
+                inst: inst.clone(),
+                shapes: shapes.clone(),
+                opts: opts.clone(),
+                scale: match axis {
+                    Axis::X => 1.,
+                    Axis::Y => inst.l / inst.w,
+                },
+                bands: Vec::new(),
+                facings: Vec::new(),
+            })
+            .collect();
+        for made in made {
+            for (kit, (bands, facings)) in kits.iter_mut().zip(made) {
+                kit.bands.push(bands);
+                kit.facings.push(facings);
+            }
         }
+        kits
     }
 
     /// False when some type fits the sheet width in none of its angles.
@@ -228,7 +252,7 @@ struct Track {
 
 impl<'k> Table<'k> {
     fn new(kit: &'k Kit, clock: Clock<'k>) -> Self {
-        let cap = kit.opts.cap_mm.max(kit.inst.l);
+        let cap = (kit.opts.cap_mm * kit.scale).max(kit.inst.l);
         Self {
             kit,
             clock,
@@ -582,10 +606,11 @@ impl Recipe {
     }
 }
 
-/// A complete strip of `m` sets starting at x = 0.
+/// A complete strip of `m` sets starting at x = 0 on the sheet of its axis.
 #[derive(Debug)]
 pub struct Strip {
     pub m: usize,
+    pub axis: Axis,
     pub from: &'static str,
     pub len: f64,
     pub sol: Solution,
@@ -596,9 +621,10 @@ pub struct Strip {
 }
 
 impl Strip {
-    pub fn new(m: usize, from: &'static str, len: f64, sol: Solution) -> Self {
+    pub fn new(m: usize, axis: Axis, from: &'static str, len: f64, sol: Solution) -> Self {
         Self {
             m,
+            axis,
             from,
             len,
             sol,
@@ -623,6 +649,7 @@ pub struct Ladder {
     rungs: Mutex<Rungs>,
     limit: usize,
     up: f64,
+    give_up: f64,
 }
 
 impl Ladder {
@@ -641,7 +668,19 @@ impl Ladder {
                 runs: 0,
             }),
             limit,
-            up: opts.m_up_if_len_le_mm - PLAN_LENGTH_MM,
+            up: (opts.m_up_if_len_le_mm - PLAN_LENGTH_MM) * kit.scale,
+            give_up: (GIVE_UP_LENGTH_MM - PLAN_LENGTH_MM) * kit.scale,
+        }
+    }
+
+    /// Some other source has a layout of `n` sets: aim above it.
+    pub fn reached(&self, n: usize) {
+        let mut r = self.rungs.lock().unwrap();
+        r.fits = r.fits.max(n);
+        let goal = (n + 1).min(self.limit.max(1));
+        if goal > r.goal {
+            r.goal = goal;
+            r.builds_at_goal = 0;
         }
     }
 
@@ -714,7 +753,8 @@ impl Ladder {
                 kept.push(piece);
             }
         }
-        Strip::new(m, strip.from, len, number(&self.inst, &self.shapes, &kept))
+        let sol = number(&self.inst, &self.shapes, &kept);
+        Strip::new(m, strip.axis, strip.from, len, sol)
     }
 
     /// Count a build and move the goal by the length it leaves for the goal.
@@ -726,10 +766,9 @@ impl Ladder {
         }
         r.builds_at_goal += 1;
         let over = r.strips.get(&m).map_or(f64::INFINITY, |s| s.len) - self.inst.l;
-        let give_up = GIVE_UP_LENGTH_MM - PLAN_LENGTH_MM;
         let next = if over <= self.up {
             (m + 1).min(self.limit.max(1))
-        } else if r.fits == 0 && r.builds_at_goal >= GIVE_UP_BUILDS && over > give_up {
+        } else if r.fits == 0 && r.builds_at_goal >= GIVE_UP_BUILDS && over > self.give_up {
             (m - 1).max(1)
         } else {
             m
@@ -743,13 +782,13 @@ impl Ladder {
 
 /// One round of building by several workers until the clock runs out.
 pub struct Shift<'a> {
-    pub kit: &'a Kit,
-    pub ladder: &'a Ladder,
+    /// One entry per axis. Each gets an equal share of the workers.
+    pub cad: &'a [(Kit, Ladder)],
     pub clock: Clock<'a>,
     /// Build only this count instead of following the ladder's goal.
     pub only: Option<usize>,
-    /// Called for every strip that fits the sheet.
-    pub fits: &'a (dyn Fn(&Strip) + Sync),
+    /// Called for every strip that fits its sheet. True if it is the new best.
+    pub fits: &'a (dyn Fn(&Strip) -> bool + Sync),
 }
 
 /// One builder per thread, in turns.
@@ -757,16 +796,46 @@ fn crew(threads: usize, builders: &[Builder]) -> impl Iterator<Item = Builder> {
     builders.iter().copied().cycle().take(threads)
 }
 
+/// On a turned sheet, bands ended 30 to 48 % too long in trials on development
+/// files, against 0 to 6 % for leftmost filling. So fill only, if allowed.
+fn builders_on(axis: Axis, builders: &[Builder]) -> &[Builder] {
+    if axis == Axis::Y && builders.contains(&Builder::Left) {
+        &[Builder::Left]
+    } else {
+        builders
+    }
+}
+
+/// Axis, builder and seed of every worker. An odd thread goes to the first axis.
+fn jobs(
+    axes: &[Axis],
+    threads: usize,
+    builders: &[Builder],
+    seed: u64,
+) -> Vec<(usize, Builder, u64)> {
+    let count = axes.len();
+    (0..count)
+        .flat_map(|i| {
+            let share = (threads + count - 1 - i) / count;
+            crew(share, builders_on(axes[i], builders))
+                .zip(seed + AXIS_SEED * i as u64..)
+                .map(move |(builder, seed)| (i, builder, seed))
+        })
+        .collect()
+}
+
 impl Shift<'_> {
     pub fn run(&self, threads: usize, builders: &[Builder], seed: u64) {
-        if !self.kit.feasible() || self.kit.inst.n_max() == 0 {
+        let ready = |kit: &Kit| kit.feasible() && kit.inst.n_max() > 0;
+        if !self.cad.iter().all(|(kit, _)| ready(kit)) {
             return;
         }
         let begin = Instant::now();
         thread::scope(|s| {
-            let workers: Vec<_> = crew(threads, builders)
-                .zip(seed..)
-                .map(|(builder, seed)| s.spawn(move || self.work(builder, seed, begin)))
+            let axes: Vec<_> = self.cad.iter().map(|(kit, _)| kit.axis).collect();
+            let workers: Vec<_> = jobs(&axes, threads, builders, seed)
+                .into_iter()
+                .map(|(i, builder, seed)| s.spawn(move || self.work(i, builder, seed, begin)))
                 .collect();
             for (i, worker) in workers.into_iter().enumerate() {
                 if worker.join().is_err() {
@@ -776,8 +845,8 @@ impl Shift<'_> {
         });
     }
 
-    fn work(&self, builder: Builder, seed: u64, begin: Instant) {
-        let kit = self.kit;
+    fn work(&self, axis: usize, builder: Builder, seed: u64, begin: Instant) {
+        let (kit, ladder) = &self.cad[axis];
         let mut rng = Rng::new(seed);
         let mut table = Table::new(kit, self.clock);
         let mut kept = Recipe::new(kit);
@@ -789,9 +858,9 @@ impl Shift<'_> {
             .end
             .saturating_duration_since(begin)
             .as_secs_f64();
-        let [hot, cold] = kit.opts.accept_T_mm;
+        let [hot, cold] = kit.opts.accept_T_mm.map(|t| t * kit.scale);
         while !self.clock.out() {
-            let Some(m) = self.only.or_else(|| self.ladder.goal()) else {
+            let Some(m) = self.only.or_else(|| ladder.goal()) else {
                 break;
             };
             if m != goal {
@@ -814,24 +883,29 @@ impl Shift<'_> {
             }
             if done && table.len <= table.limit {
                 (kept, kept_len) = (recipe, table.len);
-                self.keep(&table, builder, m);
+                self.keep(axis, &table, builder, m);
             }
-            self.ladder.finish_build(m);
+            ladder.finish_build(m);
         }
     }
 
-    fn keep(&self, table: &Table, builder: Builder, m: usize) {
-        if self.ladder.get(m).is_some_and(|s| s.len <= table.len) {
+    fn keep(&self, axis: usize, table: &Table, builder: Builder, m: usize) {
+        let (kit, ladder) = &self.cad[axis];
+        if ladder.get(m).is_some_and(|s| s.len <= table.len) {
             return;
         }
         let from = match builder {
             Builder::Band => "band",
             Builder::Left => "left",
         };
-        let sol = number(&self.kit.inst, &self.kit.shapes, &table.placed);
-        let strip = Arc::new(Strip::new(m, from, table.len, sol));
-        if let Some(strip) = self.ladder.keep(strip) {
-            (self.fits)(&strip);
+        let sol = number(&kit.inst, &kit.shapes, &table.placed);
+        let strip = Arc::new(Strip::new(m, kit.axis, from, table.len, sol));
+        if let Some(strip) = ladder.keep(strip)
+            && (self.fits)(&strip)
+        {
+            for (_, (_, other)) in self.cad.iter().enumerate().filter(|(i, _)| *i != axis) {
+                other.reached(strip.m);
+            }
         }
     }
 }
@@ -856,6 +930,7 @@ mod tests {
     use crate::{
         cad::shape,
         io::{emit, parse_instance},
+        solve::checked,
         validate::{Mode, validate},
     };
     use std::time::Duration;
@@ -868,6 +943,92 @@ mod tests {
         assert_eq!(crew(8, &[Band, Left]), [Band, Left].repeat(4));
         assert_eq!(crew(4, &[Left]), [Left; 4]);
         assert_eq!(crew(1, &[Band, Left]), [Band]);
+    }
+
+    #[test]
+    fn half_of_the_threads_build_on_the_turned_sheet() {
+        use Builder::*;
+        let (x, y) = (Axis::X, Axis::Y);
+        let both = [Band, Left];
+        let one = [(0, Band, 1), (0, Left, 2), (0, Band, 3), (0, Left, 4)];
+        assert_eq!(jobs(&[x], 4, &both, 1), one);
+        let two = [
+            (0, Band, 1),
+            (0, Left, 2),
+            (1, Left, 10_001),
+            (1, Left, 10_002),
+        ];
+        assert_eq!(jobs(&[x, y], 4, &both, 1), two);
+        assert_eq!(jobs(&[x, y], 1, &both, 1), [(0, Band, 1)]);
+        let bands = [(0, Band, 1), (0, Band, 2), (1, Band, 10_001)];
+        assert_eq!(jobs(&[x, y], 3, &[Band], 1), bands);
+    }
+
+    fn kits(inst: Instance, axes: &[Axis]) -> Vec<Kit> {
+        let opts = CadOptions {
+            pattern_s_per_type: 0.1,
+            ..Default::default()
+        };
+        let inst = Arc::new(inst);
+        let sheets: Vec<_> = axes.iter().map(|a| (*a, a.sheet(&inst))).collect();
+        let shapes = Arc::new(shape::prepare(&inst, &opts, 2));
+        let cancel = AtomicBool::new(false);
+        let clock = Clock {
+            end: Instant::now() + Duration::from_secs(5),
+            cancel: &cancel,
+        };
+        Kit::new(&sheets, shapes, &opts, true, 2, 1, clock)
+    }
+
+    /// No piece equals its mirror image, so only a turn brings a layout back.
+    const CHIRAL: &str = r#""pieces":[
+        {"id":"a","quantity":2,"vertices":[[0,0],[170,0],[170,40],[50,40],[50,110],[0,90]]},
+        {"id":"b","quantity":1,"vertices":[[0,0],[120,20],[90,70],[10,60]]}]}"#;
+
+    #[test]
+    fn chiral_pieces_built_across_the_sheet_are_valid_after_the_turn_back() {
+        let text = format!(r#"{{"L":1100,"W":420,{CHIRAL}"#);
+        let inst = parse_instance(&text).unwrap();
+        let kit = kits(inst.clone(), &[Axis::Y]).remove(0);
+        assert_eq!((kit.inst.l, kit.inst.w), (420., 1100.));
+        let cancel = AtomicBool::new(false);
+        let clock = Clock {
+            end: Instant::now() + Duration::from_secs(20),
+            cancel: &cancel,
+        };
+        for builder in [Builder::Band, Builder::Left] {
+            let mut table = Table::new(&kit, clock);
+            let m = 5;
+            assert!(table.build(builder, &Recipe::new(&kit), m));
+            assert!(table.len <= inst.w, "{builder:?}: {}", table.len);
+            let sol = number(&kit.inst, &kit.shapes, &table.placed);
+            let (n, sol) = checked(&inst, Axis::Y.restore(&inst, sol)).unwrap();
+            assert_eq!(n, m, "{builder:?}");
+            // The layout leaves the short side free, not the long one.
+            let report = validate(&inst, &emit(&inst, &sol), Mode::Strict).unwrap();
+            assert_eq!((report.n_valid, report.ne), (m, 0));
+        }
+    }
+
+    #[test]
+    fn ladder_limits_are_shares_of_the_sheet_length() {
+        let text = format!(r#"{{"L":6000,"W":1500,{CHIRAL}"#);
+        let kits = kits(parse_instance(&text).unwrap(), &[Axis::X, Axis::Y]);
+        for (kit, length) in kits.iter().zip([6000., 1500.]) {
+            let ladder = Ladder::new(kit);
+            assert_eq!(kit.inst.l, length);
+            assert!((1. + ladder.up / length - 1.0217).abs() < 1e-4);
+            assert!((1. + ladder.give_up / length - 1.08).abs() < 1e-9);
+        }
+        // Another source only ever raises the goal.
+        let ladder = Ladder::new(&kits[1]);
+        let goal = ladder.goal().unwrap();
+        ladder.reached(goal + 3);
+        assert_eq!(ladder.goal(), Some(goal + 4));
+        ladder.reached(goal);
+        assert_eq!(ladder.goal(), Some(goal + 4));
+        ladder.reached(ladder.limit);
+        assert_eq!(ladder.goal(), None);
     }
 
     #[test]
@@ -889,13 +1050,14 @@ mod tests {
             end: Instant::now() + Duration::from_secs(5),
             cancel: &cancel,
         };
-        let kit = Kit::new(Arc::new(inst), shapes, &opts, true, 2, 1, clock);
+        let sheets = [(Axis::X, Arc::new(inst))];
+        let kit = Kit::new(&sheets, shapes, &opts, true, 2, 1, clock).remove(0);
         let ladder = Ladder::new(&kit);
         let mut table = Table::new(&kit, clock);
         assert!(table.build(Builder::Left, &Recipe::new(&kit), 7));
         assert!(table.len > kit.inst.l);
         let sol = number(&kit.inst, &kit.shapes, &table.placed);
-        let fits = ladder.keep(Arc::new(Strip::new(7, "left", table.len, sol)));
+        let fits = ladder.keep(Arc::new(Strip::new(7, Axis::X, "left", table.len, sol)));
         let fits = fits.expect("some count fits");
         assert!(fits.m < 7 && fits.len <= kit.inst.l);
         let strips = ladder.strips();
@@ -914,7 +1076,8 @@ mod tests {
         assert_eq!((report.n_valid, report.ne), (fits.m, 0));
 
         // A strip that is not shorter changes nothing.
-        let same = Strip::new(7, "left", strips.last().unwrap().len, Solution::default());
+        let len = strips.last().unwrap().len;
+        let same = Strip::new(7, Axis::X, "left", len, Solution::default());
         assert!(ladder.keep(Arc::new(same)).is_none());
         assert_eq!(ladder.get(7).unwrap().sol.placements.len(), 21);
     }

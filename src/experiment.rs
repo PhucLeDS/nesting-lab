@@ -4,23 +4,23 @@
 use crate::{
     Instance, Placement, Solution,
     cad::{
-        CadOptions, Clock,
+        Axis, CadOptions, Clock,
         anneal::{AnnealOptions, Lane},
         build::{Builder, Kit, Ladder, Shift, Strip},
         shape::{self, Shape},
     },
-    engine::{self, parse_angles, solve_strip},
+    engine::{self, Tuning, parse_angles, solve_strip},
     geom::rotate,
     io::{emit, read_instance},
     repair,
     solve::{
-        BestStore, Options, Outcome, Search, Strategy, bounds, checked, extent, parse_tile_unit,
-        run_with, solve_from,
+        After, BestStore, Options, Outcome, Search, Strategy, bounds, checked, extent,
+        parse_tile_unit, run_with, solve_from,
     },
     validate::{Mode, validate},
 };
 use clap::ValueEnum;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::{
     collections::BTreeMap,
     fs,
@@ -39,6 +39,8 @@ use std::{
 const STOP_RESERVE_S: f64 = 1.5;
 /// Leave the rest of the time to the final squeeze below this.
 const MIN_REBUILD_LEFT_S: f64 = 5.;
+/// Leave the solver's layout alone when it ends with less time than this.
+const MIN_SPARE_S: f64 = 20.;
 /// A Sparrow result must be this much shorter to replace its strip.
 const MIN_GAIN_MM: f64 = 1.;
 /// Small rotations for checkers that misjudge exactly parallel edges.
@@ -58,6 +60,31 @@ pub enum Finish {
     Squeeze,
     Anneal,
     Sparrow,
+}
+
+/// What to do with the time that the plain solver leaves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpareTime {
+    #[default]
+    Off,
+    Cad,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CellTuning {
+    #[default]
+    Default,
+    Tuned,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpareRules {
+    /// Building time after the pattern search.
+    pub cad_build_s: f64,
+    pub build_threads: usize,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -114,6 +141,24 @@ pub struct Config {
     pub finish_rules: FinishRules,
     pub cad: CadOptions,
     pub anneal: AnnealOptions,
+    // Keys of the second study. Older plans do not have them.
+    #[serde(default)]
+    pub spare_time: SpareTime,
+    #[serde(default = "along_the_sheet")]
+    pub cad_axes: Vec<Axis>,
+    #[serde(default)]
+    pub cell_tuning: CellTuning,
+    pub spare: Option<SpareRules>,
+    pub cell_tuned: Option<Tuning>,
+    // Settings of steps that this version does not have yet.
+    pub portfolio: Option<IgnoredAny>,
+    pub relax: Option<IgnoredAny>,
+    pub rows: Option<IgnoredAny>,
+    pub tempering: Option<IgnoredAny>,
+}
+
+fn along_the_sheet() -> Vec<Axis> {
+    vec![Axis::X]
 }
 
 impl Config {
@@ -126,7 +171,8 @@ impl Config {
 
     fn check(&self) -> Result<(), String> {
         use Finish::*;
-        let cad = self.source != Source::Hpfn;
+        let spare = self.spare_time == SpareTime::Cad;
+        let cad = self.source != Source::Hpfn || spare;
         let known: [&[Finish]; 5] = [
             &[],
             &[Squeeze],
@@ -151,8 +197,40 @@ impl Config {
         if !known.contains(&self.cad_builders.as_slice()) {
             return Err(format!("unsupported cad_builders {:?}", self.cad_builders));
         }
-        if !cad && (self.cad_builders != known[0] || !self.cad_alternate) {
+        if self.cad_axes != [Axis::X] && self.cad_axes != [Axis::X, Axis::Y] {
+            return Err(format!("unsupported cad_axes {:?}", self.cad_axes));
+        }
+        if !cad && (self.cad_builders != known[0] || !self.cad_alternate || self.cad_axes.len() > 1)
+        {
             return Err("CAD switches need a cad source".into());
+        }
+        if spare && (self.source != Source::Hpfn || self.finish.len() < 2) {
+            return Err("spare_time needs the hpfn source and a heavy finish".into());
+        }
+        if spare
+            && !(self.spare.as_ref()).is_some_and(|s| {
+                s.cad_build_s.is_finite() && s.cad_build_s > 0. && s.build_threads > 0
+            })
+        {
+            return Err("spare_time needs positive spare settings".into());
+        }
+        if self.cell_tuning == CellTuning::Tuned {
+            if self.source == Source::Cad {
+                return Err("cell_tuning needs HPFN tiles".into());
+            }
+            let positive = |t: &Tuning| {
+                let counts = [
+                    t.iter_no_imprv_limit,
+                    t.strike_limit,
+                    t.n_container_samples,
+                    t.n_focussed_samples,
+                ];
+                let ratios = t.narrow_concavity_cutoff;
+                !counts.contains(&0) && ratios.iter().all(|x| x.is_finite() && *x > 0.)
+            };
+            if !self.cell_tuned.as_ref().is_some_and(positive) {
+                return Err("cell_tuning needs positive cell_tuned settings".into());
+            }
         }
         if self.threads == 0 || self.lane_workers == 0 {
             return Err("threads and lane_workers must be positive".into());
@@ -245,6 +323,10 @@ impl Config {
             cell_seeds: h.cell_seeds,
             tile_unit: parse_tile_unit(&h.tile_unit)?,
             cell_angles: parse_angles(&h.cell_angles)?,
+            cell_tuning: match self.cell_tuning {
+                CellTuning::Default => None,
+                CellTuning::Tuned => self.cell_tuned,
+            },
             max_k: h.max_k,
             double: h.double,
             double_secs: h.double_s,
@@ -264,11 +346,24 @@ impl Config {
     fn is_plain(&self) -> bool {
         self.source == Source::Hpfn && self.finish == [Finish::Squeeze]
     }
+
+    /// What `run_with` gets, and where the parts of this file join in.
+    fn plan(&self) -> Result<(Options, After), String> {
+        let mut opts = self.options()?;
+        if self.is_plain() || self.spare_time == SpareTime::Cad {
+            return Ok((opts, After::Squeeze));
+        }
+        // Skip the phases of `run_with`. The step calls what it needs.
+        opts.strategy = Strategy::A;
+        opts.race_secs = Some(0.);
+        Ok((opts, After::Shelf))
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StripStat {
     pub m: usize,
+    pub axis: Axis,
     pub from: &'static str,
     pub len_mm: f64,
 }
@@ -277,7 +372,9 @@ pub struct StripStat {
 pub struct AttemptStat {
     pub m: usize,
     pub kind: Finish,
+    pub axis: Axis,
     pub from: &'static str,
+    /// Along the axis: the sheet is 1500 mm long for `y`.
     pub excess_mm: f64,
     pub ok: bool,
     pub secs: f64,
@@ -294,6 +391,9 @@ pub struct Stats {
     pub strips: Vec<StripStat>,
     pub attempts: Vec<AttemptStat>,
     pub n_tile: usize,
+    /// The plain solver's result before spare time goes to the CAD core.
+    pub n_hpfn: usize,
+    pub t_hpfn_s: f64,
     /// Counted while strips are pressed, not during HPFN tiling.
     pub warm_dropped: u64,
     pub builder_runs: u64,
@@ -307,7 +407,7 @@ pub fn solve(inst: &Instance, cfg: &Config, start: Instant) -> Result<(Solution,
         engine::forbid_sparrow();
     }
     let mut stats = Stats::default();
-    let mut opts = cfg.options()?;
+    let (opts, after) = cfg.plan()?;
     let outcome = if cfg.is_plain() {
         let outcome = solve_from(inst, &opts, start)?;
         stats.n_tile = outcome.b_n.max(outcome.shelf_n);
@@ -320,21 +420,21 @@ pub fn solve(inst: &Instance, cfg: &Config, start: Instant) -> Result<(Solution,
         stats.stop_reason = "solve";
         outcome
     } else {
-        // Skip the phases of `run_with`. The step below calls what it needs.
-        opts.strategy = Strategy::A;
-        opts.race_secs = Some(0.);
-        run_with(inst, &opts, start, solve_strip, |search, best| {
+        let outcome = run_with(inst, &opts, start, solve_strip, after, |search, best| {
             let mut run = Run {
                 cfg,
                 search,
                 best,
                 start,
                 shapes: None,
-                cad: None,
+                cad: Vec::new(),
                 tiled: BTreeMap::new(),
                 seed: cfg.seed,
                 stats: &mut stats,
             };
+            if after == After::Squeeze && !run.time_to_spare() {
+                return Ok(());
+            }
             run.build();
             // HPFN's own cell search may drop warm starts, in H0 as well.
             let dropped = engine::warm_dropped();
@@ -342,7 +442,11 @@ pub fn solve(inst: &Instance, cfg: &Config, start: Instant) -> Result<(Solution,
             run.stats.warm_dropped = engine::warm_dropped() - dropped;
             run.close();
             Ok(())
-        })?
+        })?;
+        if after == After::Squeeze {
+            stats.n_tile = outcome.b_n.max(outcome.shelf_n);
+        }
+        outcome
     };
     let Outcome {
         solution,
@@ -400,7 +504,8 @@ struct Run<'a, 'o> {
     best: &'a BestStore,
     start: Instant,
     shapes: Option<Arc<Vec<Shape>>>,
-    cad: Option<(Kit, Ladder)>,
+    /// One entry per axis. Empty without a CAD core.
+    cad: Vec<(Kit, Ladder)>,
     /// HPFN strips by set count. `None` means there is no usable one.
     tiled: BTreeMap<usize, Option<Arc<Strip>>>,
     seed: u64,
@@ -431,10 +536,41 @@ impl Run<'_, '_> {
         self.seed
     }
 
+    /// The plain solver just ended. Note its result, and tell whether the CAD
+    /// core can still add to it.
+    fn time_to_spare(&mut self) -> bool {
+        self.stats.n_hpfn = self.best.n();
+        self.stats.t_hpfn_s = self.start.elapsed().as_secs_f64();
+        let next = self.best.n() + 1;
+        if next > self.search.inst.n_max() {
+            self.stats.stop_reason = "area_bound";
+            return false;
+        }
+        if self.left(self.search.stop) < MIN_SPARE_S {
+            self.stats.stop_reason = "no_time";
+            return false;
+        }
+        // The squeeze has no random part, and it has just missed this strip.
+        for strip in self.strips(next) {
+            let tried = self.ratio(&strip) <= self.cfg.hpfn.squeeze_max;
+            strip.squeezed.store(tried, Ordering::Relaxed);
+        }
+        true
+    }
+
     fn build(&mut self) {
         let cfg = self.cfg;
         let c = &cfg.cad;
         match cfg.source {
+            Source::Hpfn if cfg.spare_time == SpareTime::Cad => {
+                let threads = cfg.spare.as_ref().map_or(cfg.threads, |s| s.build_threads);
+                let cancel = self.search.cancel.clone();
+                let clock = Clock {
+                    end: self.at(cfg.repair_until_s),
+                    cancel: &cancel,
+                };
+                self.cad = construct(&self.search.inst, cfg, threads, self.best, clock);
+            }
             Source::Hpfn => self.tile(),
             Source::Cad => {
                 let secs = match cfg.finish.as_slice() {
@@ -472,12 +608,12 @@ impl Run<'_, '_> {
                     tiled.store(true, Ordering::Relaxed);
                     cad.join().unwrap_or_else(|_| {
                         eprintln!("hpfn: CAD construction panicked");
-                        None
+                        Vec::new()
                     })
                 });
             }
         }
-        if let Some((kit, _)) = &self.cad {
+        if let Some((kit, _)) = self.cad.first() {
             self.shapes = Some(kit.shapes.clone());
         } else if cfg.has(Finish::Anneal) {
             let shapes = shape::prepare(&self.search.inst, c, cfg.threads);
@@ -499,15 +635,16 @@ impl Run<'_, '_> {
         self.best.mark("cells_end");
     }
 
+    /// Missing length along the axis of the strip.
     fn excess(&self, strip: &Strip) -> f64 {
-        strip.len - self.search.inst.l
+        strip.len - strip.axis.length(&self.search.inst)
     }
 
     fn ratio(&self, strip: &Strip) -> f64 {
         self.excess(strip) / strip.len
     }
 
-    /// Strips of `m` sets, shortest first.
+    /// Strips of `m` sets, shortest first relative to their sheets.
     fn strips(&mut self, m: usize) -> Vec<Arc<Strip>> {
         let mut found = Vec::new();
         if self.cfg.source != Source::Cad {
@@ -517,10 +654,9 @@ impl Run<'_, '_> {
             }
             found.extend(self.tiled[&m].clone());
         }
-        if let Some((_, ladder)) = &self.cad {
-            found.extend(ladder.get(m));
-        }
-        found.sort_by(|a, b| a.len.total_cmp(&b.len));
+        found.extend(self.cad.iter().filter_map(|(_, ladder)| ladder.get(m)));
+        let share = |s: &Strip| s.len / s.axis.length(&self.search.inst);
+        found.sort_by(|a, b| share(a).total_cmp(&share(b)));
         found
     }
 
@@ -530,7 +666,7 @@ impl Run<'_, '_> {
         for p in &mut sol.placements {
             p.tx -= lo;
         }
-        let strip = Strip::new(m, "hpfn", hi - lo, sol);
+        let strip = Strip::new(m, Axis::X, "hpfn", hi - lo, sol);
         (self.ratio(&strip) <= self.cfg.finish_rules.repair_max_ratio_hpfn).then(|| Arc::new(strip))
     }
 
@@ -549,7 +685,7 @@ impl Run<'_, '_> {
         let next = self.best.n() + 1;
         if next > self.search.inst.n_max() {
             self.stats.stop_reason = "area_bound";
-        } else if self.cad.is_none() && self.strips(next).is_empty()
+        } else if self.cad.is_empty() && self.strips(next).is_empty()
             || cfg.finish == [Finish::Squeeze] && self.left(self.search.stop) > 0.
         {
             self.stats.stop_reason = "no_strip";
@@ -558,14 +694,15 @@ impl Run<'_, '_> {
 
     fn close(&mut self) {
         let mut strips: Vec<_> = self.tiled.values().flatten().cloned().collect();
-        if let Some((_, ladder)) = &self.cad {
+        for (_, ladder) in &self.cad {
             strips.extend(ladder.strips());
-            self.stats.builder_runs = ladder.runs();
+            self.stats.builder_runs += ladder.runs();
         }
         self.stats.strips = strips
             .iter()
             .map(|s| StripStat {
                 m: s.m,
+                axis: s.axis,
                 from: s.from,
                 len_mm: s.len,
             })
@@ -582,13 +719,9 @@ impl Run<'_, '_> {
                 break;
             }
             let strips = self.strips(m);
-            let mut open: Vec<_> = strips
-                .iter()
-                .filter(|s| !s.failed.load(Ordering::Relaxed))
-                .cloned()
-                .collect();
+            let mut open = open_strips(&strips, |s| self.ratio(s) <= rules.repair_max_ratio_hpfn);
             if open.is_empty() {
-                if self.cad.is_some() {
+                if !self.cad.is_empty() {
                     if self.left(end) < MIN_REBUILD_LEFT_S {
                         break;
                     }
@@ -605,7 +738,7 @@ impl Run<'_, '_> {
                 open = strips;
             }
             let first = open[0].clone();
-            if first.len <= self.search.inst.l {
+            if self.excess(&first) <= 0. {
                 if !offer_strip(&self.search.inst, self.best, &first) {
                     first.failed.store(true, Ordering::Relaxed);
                 }
@@ -633,15 +766,10 @@ impl Run<'_, '_> {
             .rebuild_max_s
             .min(cfg.cad.rebuild_share * self.left(end));
         let seed = self.next_seed();
-        let (Some((kit, ladder)), cancel) = (&self.cad, self.search.cancel.clone()) else {
-            return;
-        };
-        let fits = |strip: &Strip| {
-            offer_strip(&self.search.inst, self.best, strip);
-        };
+        let cancel = self.search.cancel.clone();
+        let fits = |strip: &Strip| offer_strip(&self.search.inst, self.best, strip);
         Shift {
-            kit,
-            ladder,
+            cad: &self.cad,
             clock: Clock {
                 end: end.min(Instant::now() + Duration::from_secs_f64(secs)),
                 cancel: &cancel,
@@ -657,10 +785,13 @@ impl Run<'_, '_> {
         let end = end.min(begin + Duration::from_secs_f64(secs));
         strip.squeezed.store(true, Ordering::Relaxed);
         let sol = strip.sol.clone();
-        let ok = self.search.squeeze_strip(self.best, strip.m, sol, end, 0);
+        let ok = self
+            .search
+            .squeeze_strip(self.best, strip.m, strip.axis, sol, end, 0);
         self.stats.attempts.push(AttemptStat {
             m: strip.m,
             kind: Finish::Squeeze,
+            axis: strip.axis,
             from: strip.from,
             excess_mm: self.excess(strip),
             ok,
@@ -711,10 +842,11 @@ impl Run<'_, '_> {
         };
         for i in 0..anneal {
             let strip = i % strips.len();
-            let m = strips[strip].m;
+            let (m, axis) = (strips[strip].m, strips[strip].axis);
             let temperatures = &cfg.anneal.T0_mm;
+            let inst = self.search.inst.clone();
             let lane = Lane {
-                inst: self.search.inst.clone(),
+                inst: axis.sheet(&inst),
                 shapes: self.shapes.clone().expect("shapes were prepared"),
                 strip: strips[strip].clone(),
                 opts: cfg.anneal.clone(),
@@ -724,7 +856,8 @@ impl Run<'_, '_> {
                 cancel: cancel.clone(),
             };
             spawn(Box::new(move || {
-                let won = lane.run(|sol| checked(&lane.inst, sol).ok().filter(|c| c.0 == m));
+                let check = |sol| checked(&inst, axis.restore(&inst, sol));
+                let won = lane.run(|sol| check(sol).ok().filter(|c| c.0 == m));
                 if won.is_some() {
                     lane.cancel.store(true, Ordering::Release);
                 }
@@ -744,14 +877,16 @@ impl Run<'_, '_> {
             let workers = cfg.lane_workers;
             let seed = seed + 1000 + i as u64;
             spawn(Box::new(move || {
-                let result = repair::compact(&inst, &from, workers, seed, end, cancel.clone());
+                let sheet = from.axis.sheet(&inst);
+                let result = repair::compact(&sheet, &from, workers, seed, end, cancel.clone());
                 let (mut won, mut shorter) = (None, None);
                 match result {
                     Ok(r) => {
                         let sol = Solution {
                             placements: r.placements,
                         };
-                        if r.length <= inst.l {
+                        if r.length <= sheet.l {
+                            let sol = from.axis.restore(&inst, sol);
                             won = checked(&inst, sol).ok().filter(|c| c.0 == from.m);
                         } else {
                             shorter = Some((r.length, sol));
@@ -806,6 +941,7 @@ impl Run<'_, '_> {
                     self.stats.attempts.push(AttemptStat {
                         m: strip.m,
                         kind,
+                        axis: strip.axis,
                         from: strip.from,
                         excess_mm: self.excess(strip),
                         ok: winner == Some((i, kind)),
@@ -823,11 +959,11 @@ impl Run<'_, '_> {
                 continue;
             };
             // The shorter layout takes the place of its strip and counts as new.
-            let new = Arc::new(Strip::new(strip.m, strip.from, len, sol));
+            let new = Arc::new(Strip::new(strip.m, strip.axis, strip.from, len, sol));
             if strip.from == "hpfn" {
                 self.tiled.insert(strip.m, Some(new.clone()));
-            } else if let Some((_, ladder)) = &self.cad {
-                ladder.keep(new.clone());
+            } else if let Some((_, l)) = self.cad.iter().find(|(k, _)| k.axis == strip.axis) {
+                l.keep(new.clone());
             }
             if self.ratio(&new) <= cfg.hpfn.squeeze_max
                 && self.left(limit) > 0.
@@ -839,25 +975,43 @@ impl Run<'_, '_> {
     }
 }
 
+/// What to press next: the HPFN strip and one CAD strip, unless they failed.
+/// Of two axes, the one with less to press goes first. The other one follows
+/// only if it is `close`: building again is the better use of the time.
+fn open_strips(strips: &[Arc<Strip>], close: impl Fn(&Strip) -> bool) -> Vec<Arc<Strip>> {
+    let open = |s: &Strip| !s.failed.load(Ordering::Relaxed);
+    let mut cad = strips.iter().filter(|s| s.from != "hpfn");
+    let first = cad.next().filter(|s| open(s));
+    let cad = first.or_else(|| cad.find(|s| open(s) && close(s)));
+    let next = |s: &Arc<Strip>| match s.from {
+        "hpfn" => open(s),
+        _ => cad.is_some_and(|c| Arc::ptr_eq(c, s)),
+    };
+    strips.iter().filter(|s| next(s)).cloned().collect()
+}
+
 /// Offer a strip that already fits. Losing a set in the check is a miss.
 fn offer_strip(inst: &Instance, best: &BestStore, strip: &Strip) -> bool {
     strip.m > best.n()
-        && checked(inst, strip.sol.clone())
+        && checked(inst, strip.axis.restore(inst, strip.sol.clone()))
             .is_ok_and(|layout| layout.0 == strip.m && best.offer("strip", layout))
 }
 
-/// Prepare the pieces and build strips until the clock runs out. `None` when
-/// some piece is too wide for the sheet in every tried angle.
+/// Prepare the pieces and build strips on every axis until the clock runs out.
+/// Empty when some piece is too wide for the sheet in every tried angle.
 fn construct(
     inst: &Arc<Instance>,
     cfg: &Config,
     threads: usize,
     best: &BestStore,
-    clock: Clock,
-) -> Option<(Kit, Ladder)> {
+    mut clock: Clock,
+) -> Vec<(Kit, Ladder)> {
     let shapes = Arc::new(shape::prepare(inst, &cfg.cad, threads));
-    let kit = Kit::new(
-        inst.clone(),
+    let sheets: Vec<_> = (cfg.cad_axes.iter())
+        .map(|axis| (*axis, axis.sheet(inst)))
+        .collect();
+    let kits = Kit::new(
+        &sheets,
         shapes,
         &cfg.cad,
         cfg.cad_alternate,
@@ -866,23 +1020,32 @@ fn construct(
         clock,
     );
     best.mark("patterns_end");
-    if !kit.feasible() {
-        return None;
+    if !kits.iter().all(Kit::feasible) {
+        return Vec::new();
     }
-    let ladder = Ladder::new(&kit);
-    let fits = |strip: &Strip| {
-        offer_strip(inst, best, strip);
-    };
+    let cad: Vec<_> = kits
+        .into_iter()
+        .map(|kit| {
+            let ladder = Ladder::new(&kit);
+            (kit, ladder)
+        })
+        .collect();
+    if let (SpareTime::Cad, Some(spare)) = (cfg.spare_time, &cfg.spare) {
+        let end = Instant::now() + Duration::from_secs_f64(spare.cad_build_s);
+        clock.end = clock.end.min(end);
+        // Only layouts with more sets than the solver's are of any use.
+        cad.iter().for_each(|(_, ladder)| ladder.reached(best.n()));
+    }
+    let fits = |strip: &Strip| offer_strip(inst, best, strip);
     Shift {
-        kit: &kit,
-        ladder: &ladder,
+        cad: &cad,
         clock,
         only: None,
         fits: &fits,
     }
     .run(threads, &cfg.cad_builders, cfg.seed);
     best.mark("build_end");
-    Some((kit, ladder))
+    cad
 }
 
 /// Some checkers misjudge exactly parallel edges. When only the checker mode
@@ -961,7 +1124,32 @@ mod tests {
         let sol = Solution { placements };
         let len = extent(&inst, &sol).1;
         let m = 2 * gaps.len();
-        (inst, Strip::new(m, "band", len, sol))
+        (inst, Strip::new(m, Axis::X, "band", len, sol))
+    }
+
+    const PLAN_W2: &str = include_str!("../bench/plan_w2_4cpu.json");
+    /// Codes of the second study that this version cannot run yet.
+    const LATER: [&str; 4] = ["CG", "CD", "CR", "PZ"];
+
+    fn configs(plan: &str) -> Vec<Config> {
+        let plan: serde_json::Value = serde_json::from_str(plan).unwrap();
+        let codes = plan["codes"].as_array().unwrap().iter();
+        codes
+            .filter(|c| c["exe"] == "new" && !LATER.contains(&c["id"].as_str().unwrap()))
+            .map(|code| {
+                let mut cfg = plan["common_config"].clone();
+                cfg["code"] = code["id"].clone();
+                for (k, v) in code["config"].as_object().unwrap() {
+                    cfg[k] = v.clone();
+                }
+                Config::parse(&cfg.to_string()).unwrap()
+            })
+            .collect()
+    }
+
+    fn config(code: &str) -> Config {
+        let all = configs(PLAN_W2);
+        all.into_iter().find(|c| c.code == code).unwrap()
     }
 
     #[test]
@@ -970,16 +1158,10 @@ mod tests {
             (include_str!("../tests/experiment_configs.json"), 8, 2),
             (include_str!("../bench/plan_v5_4cpu.json"), 4, 1),
             (include_str!("../bench/plan_smoke_4cpu.json"), 4, 1),
+            (PLAN_W2, 4, 1),
+            (include_str!("../bench/plan_w2_smoke_4cpu.json"), 4, 1),
         ] {
-            let plan: serde_json::Value = serde_json::from_str(plan).unwrap();
-            let codes = plan["codes"].as_array().unwrap();
-            for code in codes.iter().filter(|c| c["exe"] == "new") {
-                let mut cfg = plan["common_config"].clone();
-                cfg["code"] = code["id"].clone();
-                for (k, v) in code["config"].as_object().unwrap() {
-                    cfg[k] = v.clone();
-                }
-                let cfg = Config::parse(&cfg.to_string()).unwrap();
+            for cfg in configs(plan) {
                 let opts = cfg.options().unwrap();
                 assert_eq!((opts.threads, opts.lane_workers), (threads, workers));
                 // Three HPFN lanes. The CAD core gets the rest while they run.
@@ -988,8 +1170,50 @@ mod tests {
                 let used = anneal + sparrow * cfg.lane_workers;
                 let expected = if cfg.finish.len() > 1 { threads } else { 0 };
                 assert_eq!(used, expected, "{}", cfg.code);
+                if cfg.spare_time == SpareTime::Cad {
+                    assert_eq!(cfg.spare.unwrap().build_threads, threads);
+                }
             }
         }
+    }
+
+    #[test]
+    fn spare_time_codes_start_with_the_plain_solver() {
+        let plain = config("HR").plan().unwrap();
+        for code in ["PA", "PX", "PY"] {
+            let plan = config(code).plan().unwrap();
+            assert_eq!(format!("{plan:?}"), format!("{plain:?}"), "{code}");
+        }
+        // The tuned code differs by its Sparrow settings only.
+        let (mut tuned, after) = config("HT").plan().unwrap();
+        let tuning = tuned.cell_tuning.take().unwrap();
+        assert_eq!((tuning.iter_no_imprv_limit, tuning.strike_limit), (100, 2));
+        assert_eq!(format!("{:?}", (tuned, after)), format!("{plain:?}"));
+        for code in ["MA", "CA", "CS", "CY"] {
+            let (opts, after) = config(code).plan().unwrap();
+            assert_eq!((opts.strategy, after), (Strategy::A, After::Shelf));
+        }
+    }
+
+    #[test]
+    fn the_second_axis_is_pressed_only_when_it_is_close() {
+        let strip = |axis, from, len| Arc::new(Strip::new(9, axis, from, len, Solution::default()));
+        // Shortest first relative to 6000 and 1500 mm, as `strips` sorts them.
+        let y = strip(Axis::Y, "left", 1530.);
+        let tiled = strip(Axis::X, "hpfn", 6180.);
+        let x = strip(Axis::X, "band", 6300.);
+        let all = [y.clone(), tiled.clone(), x.clone()];
+        let from = |close: bool| -> Vec<_> {
+            let open = open_strips(&all, |_| close);
+            open.iter().map(|s| (s.axis, s.from)).collect()
+        };
+        assert_eq!(from(true), [(Axis::Y, "left"), (Axis::X, "hpfn")]);
+        y.failed.store(true, Ordering::Relaxed);
+        assert_eq!(from(true), [(Axis::X, "hpfn"), (Axis::X, "band")]);
+        assert_eq!(from(false), [(Axis::X, "hpfn")]);
+        tiled.failed.store(true, Ordering::Relaxed);
+        x.failed.store(true, Ordering::Relaxed);
+        assert!(from(true).is_empty());
     }
 
     #[test]
@@ -1008,6 +1232,58 @@ mod tests {
         assert_eq!(best.n(), 3);
     }
 
+    /// The strip of `squares` lies along the short side of this sheet.
+    fn turned_squares(gaps: &[f64]) -> (Instance, Strip) {
+        let (inst, strip) = squares(gaps);
+        let inst = Axis::Y.sheet(&Arc::new(inst));
+        assert_eq!((inst.l, inst.w), (100., 500.));
+        let strip = Strip::new(strip.m, Axis::Y, "left", strip.len, strip.sol);
+        (Instance::clone(&inst), strip)
+    }
+
+    #[test]
+    fn a_strip_across_the_sheet_is_pressed_there_and_turned_back() {
+        // Twelve columns with gaps of 3 mm need 513 mm of the 500 mm.
+        let (inst, strip) = turned_squares(&[3.; 12]);
+        let opts = Options {
+            strategy: Strategy::A,
+            race_secs: Some(0.),
+            deadline: 10.,
+            ..Default::default()
+        };
+        let (m, start) = (strip.m, Instant::now());
+        let best = BestStore::new(start, 3, Solution::default());
+        assert!(!offer_strip(&inst, &best, &strip));
+        run_with(
+            &inst,
+            &opts,
+            start,
+            solve_strip,
+            After::Shelf,
+            |search, _| {
+                let sol = strip.sol.clone();
+                assert!(search.squeeze_strip(&best, m, Axis::Y, sol, search.stop, 0));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(best.n(), m);
+
+        let inst = Arc::new(inst);
+        let lane = Lane {
+            inst: Axis::Y.sheet(&inst),
+            shapes: Arc::new(shape::prepare(&inst, &CadOptions::default(), 1)),
+            strip: Arc::new(strip),
+            opts: AnnealOptions::default(),
+            t0: 0.12,
+            seed: 1,
+            end: Instant::now() + Duration::from_secs(20),
+            cancel: Arc::default(),
+        };
+        let won = lane.run(|sol| checked(&inst, Axis::Y.restore(&inst, sol)).ok());
+        assert_eq!(won.unwrap().0, m);
+    }
+
     #[test]
     fn a_squeeze_that_loses_a_set_is_a_miss() {
         let (inst, bad) = squares(&[1.002, 0.9, 1.002]);
@@ -1018,13 +1294,21 @@ mod tests {
             ..Default::default()
         };
         let m = bad.m;
-        run_with(&inst, &opts, Instant::now(), solve_strip, |search, _| {
-            let best = BestStore::new(Instant::now(), 3, Solution::default());
-            let end = search.stop;
-            assert!(!search.squeeze_strip(&best, m, bad.sol.clone(), end, 0));
-            assert_eq!(best.n(), 3);
-            Ok(())
-        })
+        let start = Instant::now();
+        run_with(
+            &inst,
+            &opts,
+            start,
+            solve_strip,
+            After::Shelf,
+            |search, _| {
+                let best = BestStore::new(Instant::now(), 3, Solution::default());
+                let end = search.stop;
+                assert!(!search.squeeze_strip(&best, m, Axis::X, bad.sol.clone(), end, 0));
+                assert_eq!(best.n(), 3);
+                Ok(())
+            },
+        )
         .unwrap();
     }
 }

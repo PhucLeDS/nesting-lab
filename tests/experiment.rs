@@ -1,7 +1,9 @@
 //! The `experiment` command: configs, the Sparrow gate, limits and output.
 use clap::Parser;
 use hpfn::{
-    Instance, Placement, Solution, engine,
+    Instance, Placement, Solution,
+    cad::Axis,
+    engine,
     engine::{StripJob, compact_strip},
     experiment::{Config, Finish, Source, solve, turn_pieces},
     geom::{Bounds, rotate},
@@ -19,6 +21,9 @@ use std::{
 
 const PLAN: &str = include_str!("experiment_configs.json");
 const PLAN_4CPU: &str = include_str!("../bench/plan_v5_4cpu.json");
+const PLAN_W2: &str = include_str!("../bench/plan_w2_4cpu.json");
+/// Codes of the second study that this version cannot run yet.
+const LATER: [&str; 4] = ["CG", "CD", "CR", "PZ"];
 const SPARROW_EXIT: i32 = 70;
 
 /// Configs of the 16 codes for the new binary, as the lab writes them.
@@ -45,9 +50,16 @@ fn configs() -> Vec<(String, Value)> {
     configs_of(PLAN)
 }
 
+/// The new codes of the second study.
+fn configs_w2() -> Vec<(String, Value)> {
+    let mut all = configs_of(PLAN_W2);
+    all.retain(|(id, _)| ["PA", "PX", "PY", "CY", "HT"].contains(&id.as_str()));
+    all
+}
+
 fn config(code: &str) -> Value {
-    let (_, cfg) = configs().into_iter().find(|(id, _)| id == code).unwrap();
-    cfg
+    let all = configs().into_iter().chain(configs_w2());
+    all.into_iter().find(|(id, _)| id == code).unwrap().1
 }
 
 fn parse(cfg: &Value) -> Result<Config, String> {
@@ -60,6 +72,7 @@ fn quick(mut cfg: Value, deadline: f64) -> Value {
     cfg["deadline_s"] = json!(deadline);
     cfg["stop_s"] = json!(deadline - 1.5);
     cfg["repair_until_s"] = json!(100. * k);
+    let spare = cfg.get("spare").is_some();
     let mut scale = |section: &str, keys: &[&str]| {
         for key in keys {
             cfg[section][*key] = json!(cfg[section][*key].as_f64().unwrap() * k);
@@ -67,6 +80,9 @@ fn quick(mut cfg: Value, deadline: f64) -> Value {
     };
     scale("hpfn", &["cell_budget_s", "double_s", "squeeze_s"]);
     scale("finish_rules", &["squeeze_first_s", "repair_min_s"]);
+    if spare {
+        scale("spare", &["cad_build_s"]);
+    }
     scale(
         "cad",
         &[
@@ -220,6 +236,94 @@ fn all_configs_parse_and_bad_ones_are_refused() {
     bad("CA", &|c| c["hpfn"]["tile_unit"] = json!("x"));
 }
 
+#[test]
+fn codes_of_the_second_study_parse_and_change_no_old_one() {
+    let old = configs_of(PLAN_4CPU);
+    let mut seen = 0;
+    for (id, cfg) in configs_of(PLAN_W2) {
+        let parsed = parse(&cfg);
+        if LATER.contains(&id.as_str()) {
+            assert!(parsed.is_err(), "{id}");
+            continue;
+        }
+        let mut parsed = parsed.unwrap_or_else(|e| panic!("{id}: {e}"));
+        let Some((_, before)) = old.iter().find(|(code, _)| *code == id) else {
+            continue;
+        };
+        // Old plans have no settings for the new steps. The rest is the same.
+        parsed.spare = None;
+        parsed.cell_tuned = None;
+        parsed.portfolio = None;
+        parsed.relax = None;
+        parsed.rows = None;
+        parsed.tempering = None;
+        let before = parse(before).unwrap();
+        assert_eq!(format!("{parsed:?}"), format!("{before:?}"), "{id}");
+        seen += 1;
+    }
+    assert_eq!(seen, 4);
+
+    let bad = |code: &str, change: &dyn Fn(&mut Value)| {
+        let mut cfg = config(code);
+        change(&mut cfg);
+        assert!(parse(&cfg).is_err(), "{cfg}");
+    };
+    bad("PA", &|c| c["finish"] = json!(["squeeze"]));
+    bad("PA", &|c| c["source"] = json!("both"));
+    bad("PA", &|c| c["spare_time"] = json!("cells"));
+    bad("PA", &|c| c["spare"] = Value::Null);
+    bad("PA", &|c| c["spare"]["cad_build_s"] = json!(0));
+    bad("PA", &|c| c["spare"]["build_threads"] = json!(0));
+    bad("PA", &|c| c["spare"]["extra"] = json!(0));
+    bad("PA", &|c| c["forbid_sparrow"] = json!(true));
+    bad("CY", &|c| c["cad_axes"] = json!(["y"]));
+    bad("CY", &|c| c["cad_axes"] = json!([]));
+    bad("CY", &|c| c["cell_tuning"] = json!("tuned"));
+    bad("HT", &|c| c["cad_axes"] = json!(["x", "y"]));
+    bad("HT", &|c| c["cell_tuned"] = Value::Null);
+    bad("HT", &|c| c["cell_tuned"]["strike_limit"] = json!(0));
+}
+
+/// Spare time starts from the plain solver's result and never loses a set.
+/// The deadline leaves more than the 20 s that the CAD core asks for.
+#[test]
+fn spare_time_keeps_the_solver_result_and_adds_to_it() {
+    let inst = small_sheet();
+    let run = |cfg: &Value| {
+        let start = Instant::now();
+        let (sol, stats) = solve(&inst, &parse(cfg).unwrap(), start).unwrap();
+        assert_eq!(strict(&inst, &sol), (stats.n, 0));
+        assert!(start.elapsed() < Duration::from_secs_f64(cfg["deadline_s"].as_f64().unwrap()));
+        stats
+    };
+    // The plain solver needs about 5 s here, at any deadline.
+    let timed = |code: &str| {
+        let mut cfg = quick(config(code), 32.);
+        for key in ["cell_budget_s", "double_s", "squeeze_s"] {
+            cfg["hpfn"][key] = json!(cfg["hpfn"][key].as_f64().unwrap() / 5.);
+        }
+        cfg
+    };
+    let plain = run(&timed("HR"));
+    std::thread::scope(|s| {
+        for code in ["PA", "PX", "PY", "HT"] {
+            let (run, timed, plain) = (&run, &timed, &plain);
+            s.spawn(move || {
+                let stats = run(&timed(code));
+                if code == "HT" {
+                    assert_eq!((stats.builder_runs, stats.stop_reason), (0, "solve"));
+                    return;
+                }
+                assert_eq!(stats.n_hpfn, plain.n, "{code}");
+                assert!(stats.n >= stats.n_hpfn, "{code}");
+                assert!(stats.builder_runs > 0, "{code}");
+                let across = stats.strips.iter().any(|s| s.axis == Axis::Y);
+                assert_eq!(across, code == "PY", "{code}");
+            });
+        }
+    });
+}
+
 /// Each switch turns on its own branch, on a sheet that takes a few seconds.
 #[test]
 fn every_code_uses_only_its_own_parts() {
@@ -357,9 +461,9 @@ fn pure_cad_codes_never_call_sparrow() {
         assert_eq!(stats["n"], report.n_valid, "{code}");
         assert!(stats["builder_runs"].as_u64().unwrap() > 0, "{code}");
     };
-    for pair in [["CQ", "CA"], ["CN", "CB"], ["CL", "CU"]] {
+    for group in [&["CQ", "CA"][..], &["CN", "CB"], &["CL", "CU"], &["CY"]] {
         std::thread::scope(|s| {
-            for code in pair {
+            for &code in group {
                 s.spawn(move || check(code));
             }
         });
@@ -398,7 +502,7 @@ fn a_piece_wider_than_the_sheet_gives_an_empty_layout() {
             {"id":"small","quantity":2,"vertices":[[0,0],[90,0],[90,60]]}]}"#,
     )
     .unwrap();
-    for code in ["CN", "CQ", "CS", "MA"] {
+    for code in ["CN", "CQ", "CS", "MA", "CY"] {
         let mut cfg = quick(config(code), 12.);
         cfg["forbid_sparrow"] = json!(false);
         let start = Instant::now();
@@ -429,6 +533,11 @@ fn a_timeout_in_any_stage_returns_a_valid_layout_in_time() {
         ("HS", 104.),
         ("MX", 98.),
         ("MQ", 105.),
+        ("PA", 80.),
+        ("PX", 84.),
+        ("PY", 80.),
+        ("CY", 97.),
+        ("CY", 108.),
     ];
     for group in cases.chunks(5) {
         std::thread::scope(|s| {

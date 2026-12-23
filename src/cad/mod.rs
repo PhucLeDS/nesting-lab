@@ -7,11 +7,13 @@ pub mod grid;
 pub mod pattern;
 pub mod shape;
 
+use crate::{Instance, Solution};
 use rand::{Rng as _, SeedableRng, rngs::Xoshiro256PlusPlus};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
+    f64::consts::FRAC_PI_2,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -71,6 +73,49 @@ impl Default for CadOptions {
             m_up_if_len_le_mm: 6130.,
             cap_mm: 9000.,
         }
+    }
+}
+
+/// The direction a strip grows in. A `Y` strip is built and pressed on the
+/// sheet turned by 90 degrees, so every tool keeps working along x.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Axis {
+    X,
+    Y,
+}
+
+impl Axis {
+    /// The sheet as strips of this axis see it.
+    pub fn sheet(self, inst: &Arc<Instance>) -> Arc<Instance> {
+        match self {
+            Self::X => inst.clone(),
+            Self::Y => Arc::new(Instance {
+                l: inst.w,
+                w: inst.l,
+                ..Instance::clone(inst)
+            }),
+        }
+    }
+
+    /// Length of that sheet.
+    pub fn length(self, inst: &Instance) -> f64 {
+        match self {
+            Self::X => inst.l,
+            Self::Y => inst.w,
+        }
+    }
+
+    /// Bring a layout that fits that sheet back to `inst`. This is a turn:
+    /// swapping x and y instead would mirror the pieces.
+    pub fn restore(self, inst: &Instance, mut sol: Solution) -> Solution {
+        if self == Self::Y {
+            for p in &mut sol.placements {
+                (p.tx, p.ty) = (p.ty, inst.w - p.tx);
+                p.theta -= FRAC_PI_2;
+            }
+        }
+        sol
     }
 }
 
