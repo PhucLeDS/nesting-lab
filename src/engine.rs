@@ -36,10 +36,38 @@ use std::{
     f64::consts::{PI, TAU},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
+
+static FORBIDDEN: AtomicBool = AtomicBool::new(false);
+static CALLS: AtomicU64 = AtomicU64::new(0);
+static WARM_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// End the process at the next Sparrow call. A panic would not do: search
+/// lanes catch panics and carry on.
+pub fn forbid_sparrow() {
+    FORBIDDEN.store(true, Ordering::Release);
+}
+
+/// Sparrow jobs started by this process.
+pub fn sparrow_calls() -> u64 {
+    CALLS.load(Ordering::Acquire)
+}
+
+/// Jobs that gave up their warm start and built a cold layout instead.
+pub fn warm_dropped() -> u64 {
+    WARM_DROPPED.load(Ordering::Acquire)
+}
+
+fn enter_sparrow() {
+    CALLS.fetch_add(1, Ordering::AcqRel);
+    if FORBIDDEN.load(Ordering::Acquire) {
+        eprintln!("hpfn: Sparrow was called although forbid_sparrow is set");
+        std::process::exit(70);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Angles {
@@ -619,6 +647,30 @@ impl Overrides {
 /// Pack exactly the requested demand. The strip may extend past the sheet.
 /// A warm start must be complete, but squeezed seeds can overlap.
 pub fn solve_strip(inst: &Instance, job: &StripJob) -> Result<StripResult, String> {
+    enter_sparrow();
+    strip(inst, job, false)
+}
+
+/// Room for `min_sep` in a warm start whose gaps are slightly smaller.
+const WARM_STRETCH: f64 = 0.001;
+
+/// Shorten a complete strip toward `target_length` and return the shortest
+/// clean layout, even when it misses the target. The warm start may have gaps
+/// just below `min_sep`. It is never replaced by a cold layout.
+pub fn compact_strip(inst: &Instance, job: &StripJob) -> Result<StripResult, String> {
+    enter_sparrow();
+    let mut job = job.clone();
+    let (Some(warm), Some(_)) = (&mut job.warm_start, job.target_length) else {
+        return Err("compaction needs a warm start and a target length".into());
+    };
+    for p in warm {
+        let b = local_bounds(inst, p);
+        p.tx += WARM_STRETCH * (p.tx + 0.5 * (b.lo[0] + b.hi[0]));
+    }
+    strip(inst, &job, true)
+}
+
+fn strip(inst: &Instance, job: &StripJob, keep_warm: bool) -> Result<StripResult, String> {
     let start = Instant::now();
     if job.n_sets == 0 || job.workers == 0 {
         return Err("sets and workers must be positive".into());
@@ -659,6 +711,10 @@ pub fn solve_strip(inst: &Instance, job: &StripJob) -> Result<StripResult, Strin
     } else {
         sparrow_overrides()?.apply(&mut cfg)?;
     }
+    if keep_warm {
+        // Exploration then accepts a repaired seed at its original width.
+        cfg.expl_cfg.stall_handoff = Some(1.);
+    }
     let end = start
         .checked_add(cfg.expl_cfg.time_limit)
         .and_then(|t| t.checked_add(cfg.cmpr_cfg.time_limit))
@@ -692,6 +748,7 @@ pub fn solve_strip(inst: &Instance, job: &StripJob) -> Result<StripResult, Strin
         .is_some_and(|seed| Layout::from_snapshot(seed.layout_snapshot()).is_collision_free());
     if let Some(seed) = &initial
         && !warm_feasible
+        && !keep_warm
     {
         let mut prob = SPProblem::new(instance.clone()).map_err(|e| format!("warm start: {e}"))?;
         prob.restore(seed);
@@ -708,6 +765,7 @@ pub fn solve_strip(inst: &Instance, job: &StripJob) -> Result<StripResult, Strin
         } else {
             // A squeezed width can be impossible. Let sparrow construct a
             // cold layout with room to grow instead of retaining collisions.
+            WARM_DROPPED.fetch_add(1, Ordering::AcqRel);
             None
         };
     }
@@ -728,6 +786,9 @@ pub fn solve_strip(inst: &Instance, job: &StripJob) -> Result<StripResult, Strin
         initial.as_ref(),
     )
     .map_err(|e| format!("strip optimization: {e}"))?;
+    if keep_warm && !Layout::from_snapshot(solution.layout_snapshot()).is_collision_free() {
+        return Err("no clean layout before the time limit".into());
+    }
     let optimized = export_poses(inst, &solution, shift(job));
     let (mut placements, right) = choose_layout(inst, job, warm_feasible, optimized);
     let mut counts = vec![0u64; inst.types.len()];

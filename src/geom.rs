@@ -149,7 +149,7 @@ pub fn contains(poly: &[Point], p: Point) -> bool {
     inside
 }
 
-fn segment_distance2(a: Point, b: Point, c: Point, d: Point) -> f64 {
+pub(crate) fn segment_distance2(a: Point, b: Point, c: Point, d: Point) -> f64 {
     let straddles = |x, y, u, v| {
         let dir = sub(y, x);
         let s = cross(dir, sub(u, x));

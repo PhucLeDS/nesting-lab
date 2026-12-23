@@ -49,7 +49,7 @@ pub enum TileUnit {
     Fixed(usize),
 }
 
-fn parse_tile_unit(value: &str) -> Result<TileUnit, String> {
+pub(crate) fn parse_tile_unit(value: &str) -> Result<TileUnit, String> {
     if value == "auto" {
         return Ok(TileUnit::Auto);
     }
@@ -225,6 +225,11 @@ impl Options {
         (self.threads.saturating_sub(1) / self.lane_workers).max(1)
     }
 
+    /// Threads that the search lanes leave free.
+    pub(crate) fn spare_threads(&self) -> usize {
+        self.threads.saturating_sub(self.lanes() * self.lane_workers)
+    }
+
     fn waves(&self) -> usize {
         self.max_k.div_ceil(self.lanes())
     }
@@ -273,7 +278,7 @@ pub fn format_trace(trace: &[TraceEvent]) -> String {
         .join(";")
 }
 
-struct BestStore(Mutex<Best>);
+pub(crate) struct BestStore(Mutex<Best>);
 
 struct Best {
     n: usize,
@@ -321,7 +326,7 @@ fn before<T: Send + 'static>(
     }
 }
 
-fn checked(inst: &Instance, mut sol: Solution) -> Result<(usize, Solution), String> {
+pub(crate) fn checked(inst: &Instance, mut sol: Solution) -> Result<(usize, Solution), String> {
     let mut report = validate(inst, &emit(inst, &sol), Mode::Strict)?;
     if report.ne > 0 {
         sol = repair(inst, &sol, Mode::Strict)?;
@@ -334,7 +339,7 @@ fn checked(inst: &Instance, mut sol: Solution) -> Result<(usize, Solution), Stri
 }
 
 impl BestStore {
-    fn new(start: Instant, n: usize, solution: Solution) -> Self {
+    pub(crate) fn new(start: Instant, n: usize, solution: Solution) -> Self {
         let mut best = Best {
             n,
             solution,
@@ -345,11 +350,15 @@ impl BestStore {
         Self(Mutex::new(best))
     }
 
-    fn mark(&self, phase: &'static str) {
+    pub(crate) fn n(&self) -> usize {
+        self.0.lock().unwrap().n
+    }
+
+    pub(crate) fn mark(&self, phase: &'static str) {
         self.0.lock().unwrap().record(phase);
     }
 
-    fn offer(&self, phase: &'static str, (n, solution): (usize, Solution)) -> bool {
+    pub(crate) fn offer(&self, phase: &'static str, (n, solution): (usize, Solution)) -> bool {
         let mut best = self.0.lock().unwrap();
         if n <= best.n {
             return false;
@@ -362,7 +371,7 @@ impl BestStore {
     }
 }
 
-fn bounds(inst: &Instance, p: &Placement) -> Bounds {
+pub(crate) fn bounds(inst: &Instance, p: &Placement) -> Bounds {
     let piece = &inst.types[p.type_idx];
     if let Some(r) = piece.radius {
         return Bounds {
@@ -438,7 +447,7 @@ fn knapsack(cells: &[(f64, usize)], capacity: f64, limit: usize) -> Vec<usize> {
 }
 
 #[derive(Default)]
-struct Cells {
+pub(crate) struct Cells {
     weights: Vec<(f64, usize)>,
     solutions: Vec<Solution>,
     variants: Vec<(usize, f64)>,
@@ -566,7 +575,7 @@ impl Cells {
         Ok(Some(boxed))
     }
 
-    fn warm_tiling(&self, inst: &Instance, target: usize) -> Option<Solution> {
+    pub(crate) fn warm_tiling(&self, inst: &Instance, target: usize) -> Option<Solution> {
         if self.pitches.is_empty() {
             let seq = exact_plan(&self.weights, target)?;
             Some(tile(inst, &self.solutions, &seq))
@@ -991,19 +1000,19 @@ const VARIANTS: [SqueezeVariant; 6] = [
     SqueezeVariant(1.9, 0.3, 3000, 0.5, 0.02),
 ];
 
-type Engine = fn(&Instance, &StripJob) -> Result<StripResult, String>;
+pub(crate) type Engine = fn(&Instance, &StripJob) -> Result<StripResult, String>;
 
-struct Search<'a> {
-    inst: Arc<Instance>,
-    opts: &'a Options,
-    cells: Arc<Cells>,
+pub(crate) struct Search<'a> {
+    pub(crate) inst: Arc<Instance>,
+    pub(crate) opts: &'a Options,
+    pub(crate) cells: Arc<Cells>,
     engine: Engine,
     live_lanes: LiveLanes,
-    cancel: Arc<AtomicBool>,
+    pub(crate) cancel: Arc<AtomicBool>,
     attempt: Arc<Mutex<Arc<AtomicBool>>>,
-    stop: Instant,
+    pub(crate) stop: Instant,
     reach_end: Option<Instant>,
-    drain_until: Instant,
+    pub(crate) drain_until: Instant,
 }
 
 impl Search<'_> {
@@ -1156,7 +1165,7 @@ impl Search<'_> {
         Ok(())
     }
 
-    fn cells(&mut self) -> Result<Option<(usize, Solution)>, String> {
+    pub(crate) fn cells(&mut self) -> Result<Option<(usize, Solution)>, String> {
         let mut cells = Cells::default();
         let secs = self.opts.tile_secs();
         let max_k = self.opts.max_k;
@@ -1596,7 +1605,6 @@ impl Search<'_> {
             .unwrap_or(self.stop)
             .min(self.stop);
         let limit = self.inst.n_max().min(PLAN_CAP);
-        let lanes = self.opts.threads.saturating_sub(1).clamp(1, VARIANTS.len());
         let debug = std::env::var_os("HPFN_DEBUG").is_some();
         self.opts.publish("squeeze", best.0.lock().unwrap().n);
         for round in 0.. {
@@ -1604,8 +1612,6 @@ impl Search<'_> {
             if n >= limit || self.stopped() || Instant::now() >= end {
                 break;
             }
-            let cancel = Arc::new(AtomicBool::new(false));
-            *self.attempt.lock().unwrap() = cancel.clone();
             let target = n + 1;
             let Some(warm) = self.cells.warm_tiling(&self.inst, target) else {
                 if debug {
@@ -1627,89 +1633,107 @@ impl Search<'_> {
             if self.stopped() || Instant::now() >= end {
                 break;
             }
-            let offer = |solution| {
-                let inst = self.inst.clone();
-                let check = move || checked(&inst, solution);
-                let Some(Ok(candidate)) = before(self.drain_until, &self.live_lanes, check) else {
-                    return false;
-                };
-                let count = candidate.0;
-                if !best.offer("squeeze", candidate) {
-                    return false;
-                }
-                cancel.store(true, Ordering::Release);
-                self.opts.publish("squeeze", count);
-                true
-            };
-            let lanes = if need > 0. { lanes } else { 0 };
-            if debug {
-                eprintln!(
-                    "hpfn-debug: squeeze round={round} target={target} len={len} need={need} ratio={ratio} lanes={lanes}"
-                );
-            }
-            if need <= 0. {
-                if offer(warm) {
-                    continue;
-                }
-                break;
-            }
-
-            let warm = Arc::new(warm);
-            let (tx, rx) = mpsc::channel();
-            for (i, variant) in VARIANTS.iter().take(lanes).enumerate() {
-                let inst = self.inst.clone();
-                let warm = warm.clone();
-                let cancel = cancel.clone();
-                let global = self.cancel.clone();
-                let lane = self.live_lanes.0.clone();
-                let sender = tx.clone();
-                thread::spawn(move || {
-                    let start = Instant::now();
-                    let stop = || {
-                        cancel.load(Ordering::Acquire)
-                            || global.load(Ordering::Acquire)
-                            || Instant::now() >= end
-                    };
-                    let result = catch_unwind(|| {
-                        crate::squeeze::squeeze(&inst, &warm, inst.l, &variant.options(), &stop)
-                    });
-                    let _ = sender.send((i, result, start.elapsed().as_secs_f64()));
-                    drop(lane);
-                });
-            }
-            drop(tx);
-            let mut won = false;
-            for remaining in (1..=lanes).rev() {
-                let wait = self.drain_until.saturating_duration_since(Instant::now());
-                let Ok((i, result, secs)) = rx.recv_timeout(wait) else {
-                    eprintln!("hpfn: {remaining} squeeze lane(s) still draining at I/O cutoff");
-                    self.cancel.store(true, Ordering::Release);
-                    break;
-                };
-                let Ok(result) = result else {
-                    eprintln!("hpfn: squeeze lane {i} panicked");
-                    continue;
-                };
-                // A reached layout that fails the strict check must not block a sibling's.
-                let accepted = result.reached && !won && offer(result.solution);
-                won |= accepted;
-                if debug {
-                    eprintln!(
-                        "hpfn-debug: squeeze round={round} lane={i} len={} reached={} steps_ok={} steps_failed={} sweeps={} secs={secs} accepted={accepted} n={}",
-                        result.len,
-                        result.reached,
-                        result.steps_ok,
-                        result.steps_failed,
-                        result.sweeps,
-                        best.0.lock().unwrap().n
-                    );
-                }
-            }
-            if !won {
+            if !self.squeeze_strip(best, target, warm, end, round) {
                 break;
             }
         }
         best.mark("squeeze_end");
+    }
+
+    /// Press one strip of `target` sets onto the sheet before `end`. The strip
+    /// must start at x = 0 and be free of overlap.
+    pub(crate) fn squeeze_strip(
+        &self,
+        best: &BestStore,
+        target: usize,
+        warm: Solution,
+        end: Instant,
+        round: usize,
+    ) -> bool {
+        let debug = std::env::var_os("HPFN_DEBUG").is_some();
+        let lanes = self.opts.threads.saturating_sub(1).clamp(1, VARIANTS.len());
+        let end = end.min(self.stop);
+        let len = extent(&self.inst, &warm).1;
+        let need = len - self.inst.l;
+        let ratio = need / len;
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.attempt.lock().unwrap() = cancel.clone();
+        let offer = |solution| {
+            let inst = self.inst.clone();
+            let check = move || checked(&inst, solution);
+            let Some(Ok(candidate)) = before(self.drain_until, &self.live_lanes, check) else {
+                return false;
+            };
+            let count = candidate.0;
+            if count != target || !best.offer("squeeze", candidate) {
+                return false;
+            }
+            cancel.store(true, Ordering::Release);
+            self.opts.publish("squeeze", count);
+            true
+        };
+        let lanes = if need > 0. { lanes } else { 0 };
+        if debug {
+            eprintln!(
+                "hpfn-debug: squeeze round={round} target={target} len={len} need={need} ratio={ratio} lanes={lanes}"
+            );
+        }
+        if need <= 0. {
+            return offer(warm);
+        }
+
+        let warm = Arc::new(warm);
+        let (tx, rx) = mpsc::channel();
+        for (i, variant) in VARIANTS.iter().take(lanes).enumerate() {
+            let inst = self.inst.clone();
+            let warm = warm.clone();
+            let cancel = cancel.clone();
+            let global = self.cancel.clone();
+            let lane = self.live_lanes.0.clone();
+            let sender = tx.clone();
+            thread::spawn(move || {
+                let start = Instant::now();
+                let stop = || {
+                    cancel.load(Ordering::Acquire)
+                        || global.load(Ordering::Acquire)
+                        || Instant::now() >= end
+                };
+                let result = catch_unwind(|| {
+                    crate::squeeze::squeeze(&inst, &warm, inst.l, &variant.options(), &stop)
+                });
+                let _ = sender.send((i, result, start.elapsed().as_secs_f64()));
+                drop(lane);
+            });
+        }
+        drop(tx);
+        let mut won = false;
+        for remaining in (1..=lanes).rev() {
+            let wait = self.drain_until.saturating_duration_since(Instant::now());
+            let Ok((i, result, secs)) = rx.recv_timeout(wait) else {
+                eprintln!("hpfn: {remaining} squeeze lane(s) still draining at I/O cutoff");
+                self.cancel.store(true, Ordering::Release);
+                break;
+            };
+            let Ok(result) = result else {
+                eprintln!("hpfn: squeeze lane {i} panicked");
+                continue;
+            };
+            // A reached layout that fails the strict check must not block a sibling's.
+            let accepted = result.reached && !won && offer(result.solution);
+            won |= accepted;
+            if debug {
+                eprintln!(
+                    "hpfn-debug: squeeze round={round} lane={i} len={} reached={} steps_ok={} steps_failed={} sweeps={} secs={secs} accepted={accepted} n={}",
+                    result.len,
+                    result.reached,
+                    result.steps_ok,
+                    result.steps_failed,
+                    result.sweeps,
+                    best.0.lock().unwrap().n
+                );
+            }
+        }
+        won
     }
 
     fn race(&self, best: &BestStore, shelf: Solution) -> Result<u64, String> {
@@ -1856,6 +1880,18 @@ fn cutoffs(start: Instant, budget: Duration) -> Result<(Instant, Instant), Strin
 }
 
 fn run(inst: &Instance, opts: &Options, start: Instant, engine: Engine) -> Result<Outcome, String> {
+    run_with(inst, opts, start, engine, |_, _| Ok(()))
+}
+
+/// `run` with an extra search step right after the shelf layout. The phases
+/// that follow still obey `opts`: strategy A without a race skips them all.
+pub(crate) fn run_with(
+    inst: &Instance,
+    opts: &Options,
+    start: Instant,
+    engine: Engine,
+    step: impl FnOnce(&mut Search, &BestStore) -> Result<(), String>,
+) -> Result<Outcome, String> {
     if !(1..=8).contains(&opts.max_k) {
         return Err("max-k must be in 1..=8".into());
     }
@@ -1953,6 +1989,7 @@ fn run(inst: &Instance, opts: &Options, start: Instant, engine: Engine) -> Resul
     .flatten()
     .unwrap_or_else(|| checked(inst, Solution::default()))?;
     let best = BestStore::new(start, shelf_n, shelf.clone());
+    step(&mut search, &best)?;
     let mut b_n = 0;
     if opts.strategy != Strategy::A && !search.stopped() {
         opts.publish("cells", shelf_n);

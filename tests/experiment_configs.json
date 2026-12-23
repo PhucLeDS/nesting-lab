@@ -1,0 +1,387 @@
+{
+ "common_config": {
+  "threads": 8,
+  "lane_workers": 2,
+  "deadline_s": 110,
+  "stop_s": 108.5,
+  "repair_until_s": 100,
+  "seed": 42,
+  "hpfn": {
+   "strategy": "ab",
+   "cell_budget_s": 35,
+   "cell_seeds": 1,
+   "max_k": 4,
+   "tile_unit": "auto",
+   "cell_angles": "continuous",
+   "stall_s": 0,
+   "double": 2,
+   "double_s": 10,
+   "pitch": true,
+   "warm": "stack",
+   "shrink": false,
+   "reach_s": 0,
+   "tail_s": 0,
+   "race_s": 0,
+   "squeeze_s": 30,
+   "squeeze_max": 0.02
+  },
+  "finish_rules": {
+   "squeeze_first_s": 10,
+   "repair_max_ratio_hpfn": 0.04,
+   "repair_min_s": 28,
+   "repair_share": 0.6,
+   "anneal_threads": 8,
+   "sparrow_lanes": 4,
+   "mixed_anneal_threads": 4,
+   "mixed_sparrow_lanes": 2
+  },
+  "cad_builders": [
+   "band",
+   "left"
+  ],
+  "cad_alternate": true,
+  "cad": {
+   "build_until_s": 35,
+   "build_until_squeeze_only_s": 78,
+   "build_until_no_finish_s": 100,
+   "rebuild_max_s": 12,
+   "rebuild_share": 0.3,
+   "sdf_mm": 1.6,
+   "sdf_margin_mm": 8,
+   "sample_mm": 4,
+   "poles": 12,
+   "pattern_s_per_type": 1.2,
+   "pattern_gap_mm": 1.2,
+   "small_piece_mm2": 4500,
+   "zone_backtrack_mm": 700,
+   "y_jitter_mm": [
+    0,
+    2,
+    -2,
+    5,
+    -5,
+    9,
+    -9
+   ],
+   "grid_mm": 1,
+   "stamp_gap_mm": 1.51,
+   "exact_gap_mm": 1.002,
+   "accept_T_mm": [
+    25,
+    1.25
+   ],
+   "m_start_ratio": 0.78,
+   "m_up_if_len_le_mm": 6130,
+   "cap_mm": 9000
+  },
+  "anneal": {
+   "gap_mm": 1.12,
+   "gap_step_mm": 0.08,
+   "T0_mm": [
+    0.05,
+    0.12,
+    0.25,
+    0.5
+   ],
+   "T1_mm": 0.02
+  }
+ },
+ "codes": [
+  {
+   "id": "H0",
+   "exe": "ref",
+   "args": [
+    "solve",
+    "{input}",
+    "-o",
+    "{output}",
+    "--strategy",
+    "ab",
+    "--deadline",
+    "110",
+    "--threads",
+    "{threads}",
+    "--lane-workers",
+    "{lane_workers}",
+    "--cell-budget",
+    "35",
+    "--cell-seeds",
+    "1",
+    "--max-k",
+    "4",
+    "--tile-unit",
+    "auto",
+    "--cell-angles",
+    "continuous",
+    "--stall-secs",
+    "0",
+    "--double",
+    "2",
+    "--double-secs",
+    "10",
+    "--pitch",
+    "true",
+    "--warm",
+    "stack",
+    "--shrink",
+    "false",
+    "--reach-secs",
+    "0",
+    "--tail-secs",
+    "0",
+    "--race-secs",
+    "0",
+    "--squeeze-secs",
+    "30",
+    "--squeeze-max",
+    "0.02"
+   ]
+  },
+  {
+   "id": "HB",
+   "exe": "ref",
+   "args": [
+    "solve",
+    "{input}",
+    "-o",
+    "{output}",
+    "--strategy",
+    "ab",
+    "--deadline",
+    "110",
+    "--threads",
+    "{threads}",
+    "--lane-workers",
+    "{lane_workers}",
+    "--cell-budget",
+    "70",
+    "--cell-seeds",
+    "1",
+    "--max-k",
+    "4",
+    "--tile-unit",
+    "auto",
+    "--cell-angles",
+    "continuous",
+    "--stall-secs",
+    "0",
+    "--double",
+    "2",
+    "--double-secs",
+    "10",
+    "--pitch",
+    "true",
+    "--warm",
+    "stack",
+    "--shrink",
+    "false",
+    "--reach-secs",
+    "0",
+    "--tail-secs",
+    "0",
+    "--race-secs",
+    "0",
+    "--squeeze-secs",
+    "12",
+    "--squeeze-max",
+    "0.02"
+   ]
+  },
+  {
+   "id": "HR",
+   "exe": "new",
+   "config": {
+    "source": "hpfn",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "HA",
+   "exe": "new",
+   "config": {
+    "source": "hpfn",
+    "finish": [
+     "squeeze",
+     "anneal"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "HS",
+   "exe": "new",
+   "config": {
+    "source": "hpfn",
+    "finish": [
+     "squeeze",
+     "sparrow"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "HX",
+   "exe": "new",
+   "config": {
+    "source": "hpfn",
+    "finish": [
+     "squeeze",
+     "anneal",
+     "sparrow"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "CQ",
+   "exe": "new",
+   "config": {
+    "source": "cad",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": true
+   }
+  },
+  {
+   "id": "CA",
+   "exe": "new",
+   "config": {
+    "source": "cad",
+    "finish": [
+     "squeeze",
+     "anneal"
+    ],
+    "forbid_sparrow": true
+   }
+  },
+  {
+   "id": "CS",
+   "exe": "new",
+   "config": {
+    "source": "cad",
+    "finish": [
+     "squeeze",
+     "sparrow"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "CX",
+   "exe": "new",
+   "config": {
+    "source": "cad",
+    "finish": [
+     "squeeze",
+     "anneal",
+     "sparrow"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "MQ",
+   "exe": "new",
+   "config": {
+    "source": "both",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "MA",
+   "exe": "new",
+   "config": {
+    "source": "both",
+    "finish": [
+     "squeeze",
+     "anneal"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "MS",
+   "exe": "new",
+   "config": {
+    "source": "both",
+    "finish": [
+     "squeeze",
+     "sparrow"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "MX",
+   "exe": "new",
+   "config": {
+    "source": "both",
+    "finish": [
+     "squeeze",
+     "anneal",
+     "sparrow"
+    ],
+    "forbid_sparrow": false
+   }
+  },
+  {
+   "id": "CN",
+   "exe": "new",
+   "config": {
+    "source": "cad",
+    "finish": [],
+    "forbid_sparrow": true
+   }
+  },
+  {
+   "id": "CB",
+   "exe": "new",
+   "config": {
+    "source": "cad",
+    "finish": [
+     "squeeze",
+     "anneal"
+    ],
+    "forbid_sparrow": true,
+    "cad_builders": [
+     "band"
+    ]
+   }
+  },
+  {
+   "id": "CL",
+   "exe": "new",
+   "config": {
+    "source": "cad",
+    "finish": [
+     "squeeze",
+     "anneal"
+    ],
+    "forbid_sparrow": true,
+    "cad_builders": [
+     "left"
+    ]
+   }
+  },
+  {
+   "id": "CU",
+   "exe": "new",
+   "config": {
+    "source": "cad",
+    "finish": [
+     "squeeze",
+     "anneal"
+    ],
+    "forbid_sparrow": true,
+    "cad_alternate": false
+   }
+  }
+ ]
+}

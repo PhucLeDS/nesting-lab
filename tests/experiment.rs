@@ -1,0 +1,568 @@
+//! The `experiment` command: configs, the Sparrow gate, limits and output.
+use clap::Parser;
+use hpfn::{
+    Instance, Placement, Solution, engine,
+    engine::{StripJob, compact_strip},
+    experiment::{Config, Finish, Source, solve, turn_pieces},
+    geom::{Bounds, rotate},
+    io::{emit, parse_instance, read_instance},
+    solve::{Options, solve as solve_hpfn},
+    validate::{Mode, validate},
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+const PLAN: &str = include_str!("experiment_configs.json");
+const PLAN_4CPU: &str = include_str!("../bench/plan_v5_4cpu.json");
+const SPARROW_EXIT: i32 = 70;
+
+/// Configs of the 16 codes for the new binary, as the lab writes them.
+fn configs_of(plan: &str) -> Vec<(String, Value)> {
+    let plan: Value = serde_json::from_str(plan).unwrap();
+    plan["codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["exe"] == "new")
+        .map(|c| {
+            let id = c["id"].as_str().unwrap().to_owned();
+            let mut cfg = plan["common_config"].clone();
+            for (k, v) in c["config"].as_object().unwrap() {
+                cfg[k] = v.clone();
+            }
+            cfg["code"] = json!(id);
+            (id, cfg)
+        })
+        .collect()
+}
+
+fn configs() -> Vec<(String, Value)> {
+    configs_of(PLAN)
+}
+
+fn config(code: &str) -> Value {
+    let (_, cfg) = configs().into_iter().find(|(id, _)| id == code).unwrap();
+    cfg
+}
+
+fn parse(cfg: &Value) -> Result<Config, String> {
+    Config::parse(&cfg.to_string())
+}
+
+/// The same config with every limit scaled down to `deadline` seconds.
+fn quick(mut cfg: Value, deadline: f64) -> Value {
+    let k = (deadline - 1.5) / 108.5;
+    cfg["deadline_s"] = json!(deadline);
+    cfg["stop_s"] = json!(deadline - 1.5);
+    cfg["repair_until_s"] = json!(100. * k);
+    let mut scale = |section: &str, keys: &[&str]| {
+        for key in keys {
+            cfg[section][*key] = json!(cfg[section][*key].as_f64().unwrap() * k);
+        }
+    };
+    scale("hpfn", &["cell_budget_s", "double_s", "squeeze_s"]);
+    scale("finish_rules", &["squeeze_first_s", "repair_min_s"]);
+    scale(
+        "cad",
+        &[
+            "build_until_s",
+            "build_until_squeeze_only_s",
+            "build_until_no_finish_s",
+            "rebuild_max_s",
+            "pattern_s_per_type",
+        ],
+    );
+    cfg
+}
+
+fn small_sheet() -> Instance {
+    parse_instance(
+        r#"{"L":700,"W":400,"pieces":[
+            {"id":"a","quantity":2,"vertices":[[0,0],[130,0],[110,70],[20,70]]},
+            {"id":"b","quantity":1,"vertices":[[0,0],[90,0],[90,40],[40,40],[40,90],[0,90]]},
+            {"id":"c","quantity":1,"vertices":[[0,0],[60,10],[20,50]]}]}"#,
+    )
+    .unwrap()
+}
+
+fn strict(inst: &Instance, sol: &Solution) -> (usize, usize) {
+    let report = validate(inst, &emit(inst, sol), Mode::Strict).unwrap();
+    (report.n_valid, report.ne)
+}
+
+fn hpfn_defaults(threads: usize, lane_workers: usize) -> String {
+    // Written out by hand from the plan, not read back from the solver.
+    let opts = Options {
+        deadline: 110.,
+        threads,
+        lane_workers,
+        cell_budget: Some(35.),
+        double: 2,
+        double_secs: 10.,
+        squeeze_secs: 30.,
+        squeeze_max: 0.02,
+        race_secs: Some(0.),
+        ..Default::default()
+    };
+    format!("{opts:?}")
+}
+
+#[test]
+fn solve_flags_of_the_baseline_give_its_options() {
+    #[derive(Parser)]
+    struct Cli {
+        _action: String,
+        _input: PathBuf,
+        #[arg(short)]
+        _output: PathBuf,
+        #[command(flatten)]
+        options: Options,
+    }
+    for (plan, threads, workers) in [(PLAN, 8, 2), (PLAN_4CPU, 4, 1)] {
+        let plan: Value = serde_json::from_str(plan).unwrap();
+        let codes = plan["codes"].as_array().unwrap();
+        let h0 = codes.iter().find(|c| c["id"] == "H0").unwrap();
+        let args = h0["args"].as_array().unwrap().iter().map(|a| {
+            a.as_str()
+                .unwrap()
+                .replace("{threads}", &threads.to_string())
+                .replace("{lane_workers}", &workers.to_string())
+        });
+        let cli = Cli::try_parse_from(std::iter::once("hpfn".to_owned()).chain(args)).unwrap();
+        assert_eq!(
+            format!("{:?}", cli.options),
+            hpfn_defaults(threads, workers)
+        );
+    }
+}
+
+#[test]
+fn the_plain_config_is_the_baseline() {
+    for (plan, threads, workers) in [(PLAN, 8, 2), (PLAN_4CPU, 4, 1)] {
+        let (_, cfg) = configs_of(plan).swap_remove(0);
+        assert_eq!(cfg["code"], "HR");
+        assert_eq!(
+            format!("{:?}", parse(&cfg).unwrap().options().unwrap()),
+            hpfn_defaults(threads, workers)
+        );
+    }
+
+    let inst = small_sheet();
+    let cfg = parse(&quick(config("HR"), 6.)).unwrap();
+    let (sol, stats) = solve(&inst, &cfg, Instant::now()).unwrap();
+    assert_eq!(strict(&inst, &sol), (stats.n, 0));
+    assert_eq!((stats.builder_runs, stats.stop_reason), (0, "solve"));
+    assert!(stats.strips.is_empty() && stats.attempts.is_empty());
+}
+
+#[test]
+fn all_configs_parse_and_bad_ones_are_refused() {
+    let all = configs();
+    assert_eq!(all.len(), 16);
+    for (id, cfg) in &all {
+        let parsed = parse(cfg).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(&parsed.code, id);
+        let source = match id.as_bytes()[0] {
+            b'H' => Source::Hpfn,
+            b'C' => Source::Cad,
+            _ => Source::Both,
+        };
+        assert_eq!(parsed.source, source, "{id}");
+        let pure = ["CQ", "CA", "CN", "CB", "CL", "CU"].contains(&id.as_str());
+        assert_eq!(parsed.forbid_sparrow, pure, "{id}");
+    }
+    let bad = |code: &str, change: &dyn Fn(&mut Value)| {
+        let mut cfg = config(code);
+        change(&mut cfg);
+        assert!(parse(&cfg).is_err(), "{cfg}");
+    };
+    bad("CA", &|c| c["extra"] = json!(1));
+    bad("CA", &|c| c["cad"]["extra"] = json!(1));
+    for section in ["", "hpfn", "finish_rules", "cad", "anneal"] {
+        let keys = config("CA");
+        let keys = if section.is_empty() {
+            &keys
+        } else {
+            &keys[section]
+        };
+        for key in keys.as_object().unwrap().keys() {
+            bad("CA", &|c| {
+                let part = if section.is_empty() {
+                    c
+                } else {
+                    &mut c[section]
+                };
+                part.as_object_mut().unwrap().remove(key);
+            });
+        }
+    }
+    bad("CA", &|c| c["source"] = json!("sparrow"));
+    bad("CA", &|c| c["finish"] = json!(["anneal"]));
+    bad("CA", &|c| c["finish"] = json!(["anneal", "squeeze"]));
+    bad("CA", &|c| c["finish"] = json!(["squeeze", "squeeze"]));
+    bad("CA", &|c| c["cad_builders"] = json!([]));
+    bad("CA", &|c| c["cad_builders"] = json!(["band", "band"]));
+    bad("HA", &|c| c["finish"] = json!([]));
+    bad("MA", &|c| c["finish"] = json!([]));
+    bad("HA", &|c| c["cad_alternate"] = json!(false));
+    bad("HA", &|c| c["cad_builders"] = json!(["left"]));
+    for code in ["HR", "HA", "CS", "CX", "MQ", "MA"] {
+        bad(code, &|c| c["forbid_sparrow"] = json!(true));
+    }
+    bad("CA", &|c| c["stop_s"] = json!(109));
+    bad("CA", &|c| c["repair_until_s"] = json!(109));
+    bad("CA", &|c| c["cad"]["grid_mm"] = json!(2));
+    bad("CA", &|c| c["hpfn"]["tile_unit"] = json!("x"));
+}
+
+/// Each switch turns on its own branch, on a sheet that takes a few seconds.
+#[test]
+fn every_code_uses_only_its_own_parts() {
+    let inst = small_sheet();
+    let run = |id: &str, cfg: &Value| {
+        // The Sparrow gate is global, so pure CAD codes run as processes below.
+        let mut cfg = quick(cfg.clone(), 9.);
+        cfg["forbid_sparrow"] = json!(false);
+        let cfg = parse(&cfg).unwrap();
+        let start = Instant::now();
+        let (sol, stats) = solve(&inst, &cfg, start).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(9), "{id}");
+        assert_eq!(strict(&inst, &sol), (stats.n, 0), "{id}");
+        println!(
+            "{id}: n={} runs={} strips={} attempts={} stop={}",
+            stats.n,
+            stats.builder_runs,
+            stats.strips.len(),
+            stats.attempts.len(),
+            stats.stop_reason
+        );
+        for a in &stats.attempts {
+            assert!(cfg.finish.contains(&a.kind), "{id}: {a:?}");
+        }
+        for s in &stats.strips {
+            let ok = match s.from {
+                "hpfn" => cfg.source != Source::Cad,
+                "band" => cfg.source != Source::Hpfn && id != "CL",
+                _ => cfg.source != Source::Hpfn && id != "CB",
+            };
+            assert!(ok, "{id}: {s:?}");
+        }
+        assert_eq!(stats.builder_runs > 0, cfg.source != Source::Hpfn, "{id}");
+        assert_eq!(stats.n_tile > 0, cfg.source != Source::Cad, "{id}");
+        for kind in [Finish::Anneal, Finish::Sparrow] {
+            let used = stats.attempts.iter().any(|a| a.kind == kind);
+            let next = stats.attempts.iter().any(|a| a.kind != Finish::Squeeze);
+            assert!(
+                used || !next || !cfg.finish.contains(&kind),
+                "{id}: {kind:?}"
+            );
+        }
+    };
+    // As many threads at once in both plans.
+    for (plan, at_once) in [(PLAN, 4), (PLAN_4CPU, 8)] {
+        for group in configs_of(plan).chunks(at_once) {
+            std::thread::scope(|s| {
+                for (id, cfg) in group {
+                    s.spawn(|| run(id, cfg));
+                }
+            });
+        }
+    }
+}
+
+#[test]
+#[ignore = "child process of the gate test: it must exit with an error"]
+fn child_calls_sparrow_behind_the_gate() {
+    engine::forbid_sparrow();
+    // Tiles go through the lane batch, which catches panics and carries on.
+    let opts = Options {
+        deadline: 5.,
+        cell_budget: Some(1.),
+        ..Default::default()
+    };
+    let _ = solve_hpfn(&small_sheet(), &opts);
+}
+
+#[test]
+fn a_forbidden_sparrow_call_ends_the_process() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "child_calls_sparrow_behind_the_gate",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(SPARROW_EXIT), "{err}");
+    assert!(err.contains("forbid_sparrow"), "{err}");
+}
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("hpfn-exp-{name}-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    /// Run the command line tool and return its exit code, layout and stats.
+    fn run(&self, input: &str, text: &str, cfg: &Value) -> (Option<i32>, String, Value) {
+        let path = |name: &str| self.0.join(name);
+        let code = cfg["code"].as_str().unwrap_or("bad").to_owned();
+        let (out, stats) = (
+            format!("{code}-{input}.out"),
+            format!("{code}-{input}.stats"),
+        );
+        fs::write(path(input), text).unwrap();
+        fs::write(path(&format!("{code}.cfg")), cfg.to_string()).unwrap();
+        let status = Command::new(env!("CARGO_BIN_EXE_hpfn"))
+            .current_dir(&self.0)
+            .args(["experiment", input, "-o", &out, "--config"])
+            .args([&format!("{code}.cfg"), "--stats", &stats])
+            .status()
+            .unwrap();
+        let layout = fs::read_to_string(path(&out)).unwrap_or_default();
+        let stats = fs::read_to_string(path(&stats)).unwrap_or("null".into());
+        (status.code(), layout, serde_json::from_str(&stats).unwrap())
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn pure_cad_codes_never_call_sparrow() {
+    let folder = Folder::new("pure");
+    let text = fs::read_to_string("data/train/set_000010.json").unwrap();
+    let check = &|code: &str| {
+        let cfg = quick(config(code), 14.);
+        let (exit, layout, stats) = folder.run(&format!("{code}.json"), &text, &cfg);
+        assert_eq!(exit, Some(0), "{code}");
+        assert_eq!(stats["sparrow_calls"], 0, "{code}");
+        assert_eq!(stats["code"], code);
+        let inst = parse_instance(&text).unwrap();
+        let report = validate(&inst, &layout, Mode::Strict).unwrap();
+        assert_eq!(report.ne, 0, "{code}");
+        assert_eq!(stats["n"], report.n_valid, "{code}");
+        assert!(stats["builder_runs"].as_u64().unwrap() > 0, "{code}");
+    };
+    for pair in [["CQ", "CA"], ["CN", "CB"], ["CL", "CU"]] {
+        std::thread::scope(|s| {
+            for code in pair {
+                s.spawn(move || check(code));
+            }
+        });
+    }
+}
+
+#[test]
+fn bad_configs_exit_with_an_error_and_write_nothing() {
+    let folder = Folder::new("bad");
+    let mut cfg = config("CA");
+    cfg["extra"] = json!(true);
+    let (exit, layout, stats) = folder.run("a.json", "{}", &cfg);
+    assert_eq!((exit, layout.as_str(), stats), (Some(1), "", Value::Null));
+}
+
+#[test]
+fn the_file_name_does_not_change_the_result() {
+    // The shelf already reaches the area bound here, so runs are repeatable.
+    let text = r#"{"L":100,"W":50,"pieces":[{"id":"s","quantity":1,
+        "vertices":[[0,0],[24,0],[24,24],[0,24]]}]}"#;
+    let folder = Folder::new("name");
+    for code in ["CN", "CA", "MX"] {
+        let cfg = quick(config(code), 8.);
+        let (exit, first, stats) = folder.run("set_000010.json", text, &cfg);
+        assert_eq!((exit, &stats["n"]), (Some(0), &json!(8)), "{code}");
+        let (exit, second, _) = folder.run("anything else.txt", text, &cfg);
+        assert_eq!((exit, first), (Some(0), second), "{code}");
+    }
+}
+
+#[test]
+fn a_piece_wider_than_the_sheet_gives_an_empty_layout() {
+    let inst = parse_instance(
+        r#"{"L":6000,"W":1500,"pieces":[
+            {"id":"big","quantity":1,"vertices":[[0,0],[1700,0],[1700,1600],[0,1600]]},
+            {"id":"small","quantity":2,"vertices":[[0,0],[90,0],[90,60]]}]}"#,
+    )
+    .unwrap();
+    for code in ["CN", "CQ", "CS", "MA"] {
+        let mut cfg = quick(config(code), 12.);
+        cfg["forbid_sparrow"] = json!(false);
+        let start = Instant::now();
+        let (sol, stats) = solve(&inst, &parse(&cfg).unwrap(), start).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(12), "{code}");
+        assert!(sol.placements.is_empty(), "{code}");
+        assert_eq!(
+            emit(&inst, &sol).replace([' ', '\n'], ""),
+            r#"{"placements":[]}"#
+        );
+        assert_eq!(stats.n, 0, "{code}");
+    }
+}
+
+/// Starting the clock in the past ends the run inside a chosen stage.
+#[test]
+fn a_timeout_in_any_stage_returns_a_valid_layout_in_time() {
+    let inst = read_instance("data/train/set_000010.json").unwrap();
+    // Seconds already spent, chosen around the limits of each code.
+    let cases = [
+        ("CA", 109.),
+        ("CA", 108.2),
+        ("CA", 99.5),
+        ("CX", 98.),
+        ("CN", 99.),
+        ("CQ", 107.),
+        ("HX", 107.),
+        ("HS", 104.),
+        ("MX", 98.),
+        ("MQ", 105.),
+    ];
+    for group in cases.chunks(5) {
+        std::thread::scope(|s| {
+            for &(code, spent) in group {
+                let inst = &inst;
+                s.spawn(move || {
+                    let mut cfg = config(code);
+                    cfg["forbid_sparrow"] = json!(false);
+                    let start = Instant::now() - Duration::from_secs_f64(spent);
+                    let (sol, stats) = solve(inst, &parse(&cfg).unwrap(), start).unwrap();
+                    let used = start.elapsed().as_secs_f64();
+                    println!("{code} from {spent} s: n={} at {used:.2} s", stats.n);
+                    assert!(used < 110., "{code} from {spent}: {used}");
+                    assert_eq!(strict(inst, &sol), (stats.n, 0), "{code}");
+                    assert!(stats.n >= stats.n_shelf && stats.n_shelf > 0, "{code}");
+                });
+            }
+        });
+    }
+    // Short budgets cut the later stages at arbitrary points.
+    for deadline in [3., 6., 14.] {
+        std::thread::scope(|s| {
+            for code in ["CA", "HA", "MX", "CS"] {
+                let inst = &inst;
+                s.spawn(move || {
+                    let mut cfg = quick(config(code), deadline);
+                    cfg["forbid_sparrow"] = json!(false);
+                    let start = Instant::now();
+                    let (sol, stats) = solve(inst, &parse(&cfg).unwrap(), start).unwrap();
+                    let used = start.elapsed().as_secs_f64();
+                    assert!(used < deadline, "{code} in {deadline}: {used}");
+                    assert_eq!(strict(inst, &sol), (stats.n, 0), "{code}");
+                });
+            }
+        });
+    }
+}
+
+/// Bricks in rows with gaps of 1.002 mm, less than Sparrow asks for.
+fn bricks() -> (Instance, Vec<Placement>, f64) {
+    let inst = parse_instance(
+        r#"{"L":1000,"W":400,"pieces":[
+            {"id":"a","quantity":4,"vertices":[[0,0],[120,0],[120,60],[0,60]]}]}"#,
+    )
+    .unwrap();
+    let mut placements = Vec::new();
+    for i in 0..48 {
+        let (column, row) = (i / 6, i % 6);
+        placements.push(Placement {
+            type_idx: 0,
+            set_id: i / 4 + 1,
+            theta: 0.,
+            tx: f64::from(column) * 121.002,
+            ty: 2. + f64::from(row) * 61.002,
+        });
+    }
+    (inst, placements, 8. * 121.002 - 1.002)
+}
+
+#[test]
+fn compaction_keeps_a_warm_strip_with_small_gaps() {
+    let (inst, warm, length) = bricks();
+    let dropped = engine::warm_dropped();
+    // Not reachable: the rows are full. The answer is the repaired seed.
+    let job = StripJob {
+        n_sets: 12,
+        explore_secs: 4.,
+        compress_secs: 0.,
+        target_length: Some(length - 40.),
+        warm_start: Some(warm.clone()),
+        ..Default::default()
+    };
+    let result = compact_strip(&inst, &job).unwrap();
+    assert_eq!(engine::warm_dropped(), dropped);
+    assert!(result.length < length * 1.0015, "{}", result.length);
+    let sol = Solution {
+        placements: result.placements,
+    };
+    assert_eq!(strict(&inst, &sol), (12, 0));
+    // Rows have free height but no free length, so columns stay in place.
+    let center = |p: &Placement| rotate([60., 30.], p.theta.sin_cos())[0] + p.tx;
+    for p in &sol.placements {
+        let near = warm
+            .iter()
+            .map(|q| (center(p) - center(q)).abs())
+            .fold(f64::INFINITY, f64::min);
+        assert!(near < 5., "moved by {near}");
+    }
+
+    // A target within reach is met.
+    let job = StripJob {
+        target_length: Some(length + 1.),
+        ..job
+    };
+    assert!(compact_strip(&inst, &job).unwrap().length <= length + 1.);
+}
+
+#[test]
+fn tiny_turns_keep_edge_touching_pieces_valid() {
+    let inst = parse_instance(
+        r#"{"L":1003,"W":203,"pieces":[
+            {"id":"a","quantity":1,"vertices":[[0,0],[500,0],[500,100],[0,100]]},
+            {"id":"b","quantity":1,"vertices":[[0,0],[500,0],[500,100],[0,100]]}]}"#,
+    )
+    .unwrap();
+    let mut placements = Vec::new();
+    for (i, (tx, ty)) in [(0., 0.), (503., 0.), (0., 103.), (503., 103.)]
+        .into_iter()
+        .enumerate()
+    {
+        placements.push(Placement {
+            type_idx: i % 2,
+            set_id: i as u32 / 2 + 1,
+            theta: 0.,
+            tx,
+            ty,
+        });
+    }
+    let sol = Solution { placements };
+    assert_eq!(strict(&inst, &sol), (2, 0));
+    for angle in [1e-8, 1e-7] {
+        let turned = turn_pieces(&inst, &sol, angle);
+        assert_eq!(strict(&inst, &turned), (2, 0), "{angle}");
+        let mut angles: Vec<_> = turned.placements.iter().map(|p| p.theta).collect();
+        angles.sort_by(f64::total_cmp);
+        assert!(angles.windows(2).all(|w| w[1] > w[0]));
+        for p in &turned.placements {
+            let t = &inst.types[p.type_idx];
+            let b = Bounds::of(t.verts.iter().map(|&v| {
+                let [x, y] = rotate(v, p.theta.sin_cos());
+                [x + p.tx, y + p.ty]
+            }));
+            assert!(b.lo[0] >= -1e-9 && b.hi[0] <= inst.l + 1e-9);
+            assert!(b.lo[1] >= -1e-9 && b.hi[1] <= inst.w + 1e-9);
+        }
+    }
+}

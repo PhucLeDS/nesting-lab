@@ -1,0 +1,104 @@
+# Tests this repository's own solver: one job per input file, all codes of that file on one machine.
+name: hpfn-bench
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: Smoke test first, then the full study
+        type: choice
+        options: [plan_smoke_4cpu, plan_v5_4cpu]
+        default: plan_smoke_4cpu
+      ref_commit:
+        description: Tag or commit of the untouched HPFN source
+        required: true
+        default: hpfn-orig
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PLAN: bench/${{ inputs.plan }}.json
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      files: ${{ steps.list.outputs.files }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: python3 bench/hpfn_lab.py selftest | tail -1
+      - name: Build both binaries
+        env:
+          REF: ${{ inputs.ref_commit }}
+        run: |
+          git worktree add ../ref "$REF"
+          bash bench/build.sh ../ref bins/hpfn_orig
+          bash bench/build.sh . bins/hpfn_new
+      - id: list
+        run: python3 -c 'import json,os; print("files=" + json.dumps([f["id"] for f in json.load(open(os.environ["PLAN"]))["files"]]))' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bins
+          path: bins
+          retention-days: 7
+
+  bench:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ${{ fromJSON(needs.prepare.outputs.files) }}
+    env:
+      HPFN_KEY: ${{ secrets.HPFN_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: bins
+          path: bins
+      - run: bash bench/crypt.sh open bench/data.enc data
+      - run: bash bench/run_part.sh "$PLAN" bins data run --files ${{ matrix.file }}
+      - name: Pack results
+        if: always()
+        run: bash bench/crypt.sh pack run runs-${{ matrix.file }}.enc
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: runs-${{ matrix.file }}
+          path: runs-${{ matrix.file }}.enc
+          overwrite: true
+          retention-days: 7
+
+  report:
+    needs: bench
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HPFN_KEY: ${{ secrets.HPFN_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: runs-*
+          path: enc
+          merge-multiple: true
+      - run: |
+          args=()
+          for f in enc/*.enc; do
+            d=runs/$(basename "$f" .enc); bash bench/crypt.sh open "$f" "$d"; args+=(--run "$d")
+          done
+          python3 bench/hpfn_lab.py report "${args[@]}" --out report
+          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: report
+          path: report
+          overwrite: true
+          retention-days: 30

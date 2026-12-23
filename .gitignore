@@ -10,3 +10,7 @@ results/*
 
 # Windows shortcuts made by tools/make-shortcuts.ps1 (absolute paths)
 *.lnk
+
+# Build output of bench/build.sh, and plain inputs: only bench/data.enc is tracked.
+/target-bench/
+set_*.json

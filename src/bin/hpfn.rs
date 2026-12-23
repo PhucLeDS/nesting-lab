@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use hpfn::{
     Instance, Solution,
     engine::{Angles, StripJob, parse_angles, solve_strip},
+    experiment,
     geom::Point,
     io::{emit, read_instance},
     lattice,
@@ -71,6 +72,16 @@ enum Action {
         resume: bool,
         #[command(flatten)]
         options: Options,
+    },
+    /// Solve one instance with a study config that picks strip sources and tools.
+    Experiment {
+        input: PathBuf,
+        #[arg(short)]
+        output: PathBuf,
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        stats: PathBuf,
     },
     /// Compact a saved contest layout against a moving right wall.
     Squeeze(SqueezeArgs),
@@ -721,6 +732,25 @@ fn run(action: Action, start: Instant) -> Result<bool, String> {
                 result.attempts,
                 start.elapsed().as_millis(),
                 result.best_ms
+            );
+        }
+        Action::Experiment {
+            input,
+            output,
+            config,
+            stats,
+        } => {
+            let s = experiment::run_files(&input, &output, &config, &stats, start)?;
+            println!(
+                "code={} n={} shelf_n={} build_n={} ms={} best_s={:.3} sparrow_calls={} stop={}",
+                s.code,
+                s.n,
+                s.n_shelf,
+                s.n_build,
+                start.elapsed().as_millis(),
+                s.best_s,
+                s.sparrow_calls,
+                s.stop_reason
             );
         }
         Action::Bench {
