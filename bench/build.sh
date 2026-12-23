@@ -18,5 +18,5 @@ rustup toolchain install "$TOOLCHAIN" --profile minimal
 cd "$src"
 CARGO_TARGET_DIR="$src/target-bench" cargo "+$TOOLCHAIN" build $BUILD_ARGS
 cp target-bench/release/hpfn "$out"
-rustc "+$TOOLCHAIN" -Vv | head -3
+rustc "+$TOOLCHAIN" -Vv
 sha256sum "$out"
