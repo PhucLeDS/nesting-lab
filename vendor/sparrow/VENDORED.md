@@ -19,6 +19,14 @@ All search changes are opt-in and default to upstream behaviour.
 - `src/optimizer/mod.rs` transfers unused exploration time to both the
   compression timeout and shrink schedule, respects early termination
   and tests the budget calculation.
+- `SeparatorConfig::overlap_epsilon` and `SampleConfig::snd_tl_init` replace
+  two constants at run time: the smoothing of the overlap proxy and the first
+  step of the final refinement, both as ratios. They default to the constants
+  `OVERLAP_PROXY_EPSILON_DIAM_RATIO` (0.01) and `SND_REFINE_CD_TL_RATIOS.0`
+  (0.01), which keeps upstream behaviour. The collision tracker carries the
+  first one to `src/quantify`, for the scalar and the SIMD code. The values
+  belong to one job, so nothing has to be reset after it. HPFN changes them
+  only for tiles and doubling with `cell_tuning = "tuned_eps"`.
 - `VENDORED.md` records provenance and local changes.
 
 In the HPFN root, `Cargo.toml` and `Cargo.lock` select this local package.

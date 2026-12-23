@@ -4,6 +4,7 @@ use crate::optimizer::compress::compression_phase;
 use crate::optimizer::explore::exploration_phase_from;
 use crate::optimizer::lbf::LBFBuilder;
 use crate::optimizer::separator::Separator;
+use crate::sample::search::SampleConfig;
 use crate::sample::uniform_sampler::allowed_poses;
 use crate::util::listener::{OptimizationPhase, ReportType, SolutionListener};
 use crate::util::terminator::Terminator;
@@ -41,7 +42,12 @@ pub fn optimize(
     // First build an initial solution if none is provided
     let start_prob = match initial_solution {
         None => {
-            let builder = LBFBuilder::new(instance, next_rng(), LBF_SAMPLE_CONFIG)?.construct()?;
+            // HPFN: the final refinement follows the configured first step.
+            let sample_config = SampleConfig {
+                snd_tl_init: expl_config.separator_config.sample_config.snd_tl_init,
+                ..LBF_SAMPLE_CONFIG
+            };
+            let builder = LBFBuilder::new(instance, next_rng(), sample_config)?.construct()?;
             builder.prob
         }
         Some(init_sol) => {

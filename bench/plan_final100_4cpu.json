@@ -81,6 +81,16 @@
    "to": "HT"
   },
   {
+   "ask": "Thêm eps và snd_t0 của BOLT vào HT?",
+   "from": "HT",
+   "to": "HE"
+  },
+  {
+   "ask": "Bộ tham số BOLT đầy đủ cho viên?",
+   "from": "H0",
+   "to": "HE"
+  },
+  {
    "ask": "Dựng CAD hai chiều hơn một chiều?",
    "from": "CA",
    "to": "CY"
@@ -453,6 +463,20 @@
     ],
     "forbid_sparrow": false,
     "cell_tuning": "tuned"
+   }
+  },
+  {
+   "id": "HE",
+   "label": "như HT, thêm eps và snd_t0 = 0,005",
+   "exe": "new",
+   "sparrow": true,
+   "config": {
+    "source": "hpfn",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps"
    }
   },
   {

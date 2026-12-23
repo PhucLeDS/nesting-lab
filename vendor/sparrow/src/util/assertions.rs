@@ -23,8 +23,8 @@ pub fn tracker_matches_layout(ct: &CollisionTracker, l: &Layout) -> bool {
             let stored_loss = ct.get_pair_loss(pk1, pk2);
             match collector.iter().any(|(_, he)| he == &BasicHazardEntity::from((pk2, pi2))) {
                 true => {
-                    let calc_loss = quantify_collision_poly_poly(pi1.shape(), pi2.shape());
-                    let calc_loss_r = quantify_collision_poly_poly(pi2.shape(), pi1.shape());
+                    let calc_loss = quantify_collision_poly_poly(pi1.shape(), pi2.shape(), ct.overlap_epsilon);
+                    let calc_loss_r = quantify_collision_poly_poly(pi2.shape(), pi1.shape(), ct.overlap_epsilon);
                     if !approx_eq!(f32,calc_loss,stored_loss,epsilon = 0.10 * stored_loss) && !approx_eq!(f32,calc_loss_r,stored_loss, epsilon = 0.10 * stored_loss) {
                         let mut opp_collector = BasicHazardCollector::new();
                         l.cde().collect_poly_collisions(pi2.shape(), &NoFilter, &mut opp_collector);
@@ -88,7 +88,7 @@ pub fn tracker_matches_layout(ct: &CollisionTracker, l: &Layout) -> bool {
                 }
                 false => {
                     if stored_loss != 0.0 {
-                        let calc_loss = quantify_collision_poly_poly(pi1.shape(), pi2.shape());
+                        let calc_loss = quantify_collision_poly_poly(pi1.shape(), pi2.shape(), ct.overlap_epsilon);
                         let mut opp_collector = BasicHazardCollector::new();
                         l.cde().collect_poly_collisions(pi2.shape(), &NoFilter, &mut opp_collector);
                         opp_collector.remove_by_entity(&BasicHazardEntity::from((pk2, pi2)));

@@ -3,6 +3,7 @@
 use super::shape::{Outline, Pose, Shape};
 use crate::geom::{self, Point, rotate};
 
+#[derive(Default)]
 pub struct Sheet {
     /// Highest usable row. Rows run from 0 to `width` inclusive.
     width: usize,
@@ -80,6 +81,20 @@ fn spread(cells: &mut Vec<(u32, u32)>) {
         stride += 1;
     }
     *cells = (0..n).map(|i| cells[i * stride % n]).collect();
+}
+
+impl Clone for Sheet {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        copy.clone_from(self);
+        copy
+    }
+
+    /// Reuses the buffer.
+    fn clone_from(&mut self, other: &Self) {
+        (self.width, self.length, self.words) = (other.width, other.length, other.words);
+        self.bits.clone_from(&other.bits);
+    }
 }
 
 impl Sheet {

@@ -180,6 +180,30 @@ fn grid(verts: &[Point], opts: &CadOptions) -> Grid {
     }
 }
 
+impl Field {
+    /// Value and gradient at a point in the piece frame. Infinite off the grid.
+    fn slope(&self, [x, y]: Point) -> (f64, Point) {
+        let g = match self {
+            Self::Disk(r) => return (x.hypot(y) - f64::from(*r), [x, y]),
+            Self::Grid(g) => g,
+        };
+        let inv = f64::from(g.inv);
+        let (fx, fy) = (
+            (x - f64::from(g.lo[0])) * inv,
+            (y - f64::from(g.lo[1])) * inv,
+        );
+        if fx < 0. || fy < 0. || fx >= (g.nx - 1) as f64 || fy >= (g.ny - 1) as f64 {
+            return (f64::INFINITY, [0.; 2]);
+        }
+        let k = fy as usize * g.nx + fx as usize;
+        let (u, v) = (fx.fract(), fy.fract());
+        let [a, b, c, d] = [k, k + 1, k + g.nx, k + g.nx + 1].map(|k| f64::from(g.v[k]));
+        let (low, high) = (a + (b - a) * u, c + (d - c) * u);
+        let along = (b - a) * (1. - v) + (d - c) * v;
+        (low + (high - low) * v, [along, high - low])
+    }
+}
+
 impl Grid {
     fn at(&self, fx: f32, fy: f32) -> f32 {
         let (i, j) = (fx as usize, fy as usize);
@@ -337,6 +361,24 @@ impl Shape {
         }
     }
 
+    /// The sample of `b` deepest in this piece: field value, position on the
+    /// sheet, and the way out.
+    fn deepest(&self, p: &Pose, b: &Shape, q: &Pose) -> (f64, Point, Point) {
+        let (sin, cos) = p.rot;
+        let mut best = (f64::INFINITY, [0.; 2], [0.; 2]);
+        for s in &b.samples {
+            let [x, y] = rotate(*s, q.rot);
+            let at = [x + q.x, y + q.y];
+            let (value, slope) = self
+                .field
+                .slope(rotate([at[0] - p.x, at[1] - p.y], (-sin, cos)));
+            if value < best.0 {
+                best = (value, at, slope);
+            }
+        }
+        (best.0, best.1, rotate(best.2, p.rot))
+    }
+
     /// Smallest field value over the samples of `b`, never above `cap`. Stop
     /// early once it drops below `enough`.
     fn probe(&self, b: &Shape, t: [f32; 2], (s, c): (f32, f32), cap: f32, enough: f32) -> f32 {
@@ -425,6 +467,42 @@ pub fn pen(a: &Shape, p: &Pose, b: &Shape, q: &Pose, off: Point, gap: f64, limit
         m = m.min(b.probe(a, into(q.rot, [-d[0], -d[1]]), (-s, c), m, enough));
     }
     f64::from(g - m)
+}
+
+/// Where two pieces overlap most.
+#[derive(Clone, Copy, Debug)]
+pub struct Contact {
+    pub depth: f64,
+    /// Sheet coordinates.
+    pub at: Point,
+    /// Direction that frees the second piece.
+    pub normal: Point,
+}
+
+/// The deepest overlap of two pieces, as deep as `pen` says.
+pub fn contact(a: &Shape, p: &Pose, b: &Shape, q: &Pose, gap: f64) -> Option<Contact> {
+    let d = [q.x - p.x, q.y - p.y];
+    let depth = pen(a, p, b, q, [0.; 2], gap, f64::INFINITY);
+    if depth <= 0. {
+        return None;
+    }
+    let one = a.deepest(p, b, q);
+    let two = b.deepest(q, a, p);
+    let (_, at, out) = if one.0 <= two.0 { one } else { two };
+    let sign = if one.0 <= two.0 { 1. } else { -1. };
+    let length = out[0].hypot(out[1]);
+    let normal = if length > 1e-6 {
+        [sign * out[0] / length, sign * out[1] / length]
+    } else {
+        // On a ridge of the field. Any direction out will do.
+        let length = d[0].hypot(d[1]);
+        if length > 1e-6 {
+            [d[0] / length, d[1] / length]
+        } else {
+            [1., 0.]
+        }
+    };
+    Some(Contact { depth, at, normal })
 }
 
 /// A placed outline in sheet coordinates for exact checks.

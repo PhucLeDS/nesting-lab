@@ -1,3 +1,4 @@
+use crate::consts::{OVERLAP_PROXY_EPSILON_DIAM_RATIO, SND_REFINE_CD_TL_RATIOS};
 use crate::optimizer::separator::SeparatorConfig;
 use crate::sample::search::SampleConfig;
 use jagua_rs::collision_detection::CDEConfig;
@@ -75,7 +76,9 @@ pub const DEFAULT_SPARROW_CONFIG: SparrowConfig = SparrowConfig {
                 n_container_samples: 50,
                 n_focussed_samples: 25,
                 n_coord_descents: 3,
+                snd_tl_init: SND_REFINE_CD_TL_RATIOS.0,
             },
+            overlap_epsilon: OVERLAP_PROXY_EPSILON_DIAM_RATIO,
         },
         large_item_ch_area_cutoff_percentile: 0.75
     },
@@ -93,7 +96,9 @@ pub const DEFAULT_SPARROW_CONFIG: SparrowConfig = SparrowConfig {
                 n_container_samples: 50,
                 n_focussed_samples: 25,
                 n_coord_descents: 3,
+                snd_tl_init: SND_REFINE_CD_TL_RATIOS.0,
             },
+            overlap_epsilon: OVERLAP_PROXY_EPSILON_DIAM_RATIO,
         },
     },
     cde_config: CDEConfig {

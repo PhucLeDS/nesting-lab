@@ -22,8 +22,8 @@ use std::{
 const PLAN: &str = include_str!("experiment_configs.json");
 const PLAN_4CPU: &str = include_str!("../bench/plan_v5_4cpu.json");
 const PLAN_W2: &str = include_str!("../bench/plan_w2_4cpu.json");
-/// Codes of the second study that this version cannot run yet.
-const LATER: [&str; 4] = ["CG", "CD", "CR", "PZ"];
+/// Not decided yet, and refused until then.
+const LATER: [&str; 1] = ["PZ"];
 const SPARROW_EXIT: i32 = 70;
 
 /// Configs of the 16 codes for the new binary, as the lab writes them.
@@ -53,7 +53,8 @@ fn configs() -> Vec<(String, Value)> {
 /// The new codes of the second study.
 fn configs_w2() -> Vec<(String, Value)> {
     let mut all = configs_of(PLAN_W2);
-    all.retain(|(id, _)| ["PA", "PX", "PY", "CY", "HT"].contains(&id.as_str()));
+    let new = ["PA", "PX", "PY", "CY", "HT", "HE", "CR", "CG", "CD"];
+    all.retain(|(id, _)| new.contains(&id.as_str()));
     all
 }
 
@@ -255,7 +256,6 @@ fn codes_of_the_second_study_parse_and_change_no_old_one() {
         parsed.cell_tuned = None;
         parsed.portfolio = None;
         parsed.relax = None;
-        parsed.rows = None;
         parsed.tempering = None;
         let before = parse(before).unwrap();
         assert_eq!(format!("{parsed:?}"), format!("{before:?}"), "{id}");
@@ -282,6 +282,64 @@ fn codes_of_the_second_study_parse_and_change_no_old_one() {
     bad("HT", &|c| c["cad_axes"] = json!(["x", "y"]));
     bad("HT", &|c| c["cell_tuned"] = Value::Null);
     bad("HT", &|c| c["cell_tuned"]["strike_limit"] = json!(0));
+    bad("HE", &|c| c["cell_tuned"]["eps"] = json!(0));
+    bad("CR", &|c| c["cad_axes"] = json!(["x", "y"]));
+    bad("CR", &|c| c["cad_builders"] = json!(["rows", "left"]));
+    bad("CR", &|c| c["rows"]["fill"] = json!("short_edge"));
+    bad("CR", &|c| c["rows"]["grid_mm"] = json!(2));
+    bad("CR", &|c| c["rows"]["types_per_row"] = json!(3));
+    bad("CR", &|c| c["rows"]["extra"] = json!(3));
+    bad("CG", &|c| c["finish"] = json!(["relax_anneal"]));
+    bad("CG", &|c| c["finish"] = json!(["squeeze", "tempering"]));
+    bad("CG", &|c| c["relax"] = Value::Null);
+    bad("CG", &|c| c["relax"]["share"] = json!([0.5]));
+    bad("CD", &|c| c["relax"] = Value::Null);
+    bad("CD", &|c| c["portfolio"] = Value::Null);
+    bad("CD", &|c| c["portfolio"]["tempering"] = json!(0));
+    bad("CD", &|c| c["tempering"]["T_mm"] = json!([0.02, 0.05]));
+    bad("CD", &|c| {
+        c["tempering"]["T_mm"] = json!([0.05, 0.02, 0.13, 0.4])
+    });
+    bad("CD", &|c| c["source"] = json!("hpfn"));
+}
+
+/// The new builder and the new finishing kinds run only in their own codes.
+#[test]
+fn codes_of_the_second_study_use_their_own_parts() {
+    use Finish::*;
+    let inst = small_sheet();
+    let cases = [
+        ("CR", &["rows"][..], &[Squeeze, Sparrow][..]),
+        ("CG", &["band", "left"], &[Squeeze, RelaxAnneal]),
+        (
+            "CD",
+            &["band", "left"],
+            &[Squeeze, RelaxAnneal, Anneal, Tempering],
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (code, from, kinds) in cases {
+            let inst = &inst;
+            s.spawn(move || {
+                let mut cfg = quick(config(code), 9.);
+                cfg["forbid_sparrow"] = json!(false);
+                // Leave the overlap to the lanes.
+                cfg["hpfn"]["squeeze_max"] = json!(1e-6);
+                cfg["cad"]["build_until_s"] = json!(2);
+                let start = Instant::now();
+                let (sol, stats) = solve(inst, &parse(&cfg).unwrap(), start).unwrap();
+                assert!(start.elapsed() < Duration::from_secs(9), "{code}");
+                assert_eq!(strict(inst, &sol), (stats.n, 0), "{code}");
+                println!("{code}: n={} {:?}", stats.n, stats.attempts);
+                assert!(stats.builder_runs > 0, "{code}");
+                assert!(stats.strips.iter().all(|s| from.contains(&s.from)));
+                assert!(stats.attempts.iter().all(|a| kinds.contains(&a.kind)));
+                for kind in &kinds[1..] {
+                    assert!(stats.attempts.iter().any(|a| a.kind == *kind), "{code}");
+                }
+            });
+        }
+    });
 }
 
 /// Spare time starts from the plain solver's result and never loses a set.
@@ -461,7 +519,13 @@ fn pure_cad_codes_never_call_sparrow() {
         assert_eq!(stats["n"], report.n_valid, "{code}");
         assert!(stats["builder_runs"].as_u64().unwrap() > 0, "{code}");
     };
-    for group in [&["CQ", "CA"][..], &["CN", "CB"], &["CL", "CU"], &["CY"]] {
+    for group in [
+        &["CQ", "CA"][..],
+        &["CN", "CB"],
+        &["CL", "CU"],
+        &["CY", "CG"],
+        &["CD"],
+    ] {
         std::thread::scope(|s| {
             for &code in group {
                 s.spawn(move || check(code));
@@ -538,6 +602,11 @@ fn a_timeout_in_any_stage_returns_a_valid_layout_in_time() {
         ("PY", 80.),
         ("CY", 97.),
         ("CY", 108.),
+        ("CR", 97.),
+        ("CR", 108.),
+        ("CG", 97.),
+        ("CD", 97.),
+        ("CD", 108.),
     ];
     for group in cases.chunks(5) {
         std::thread::scope(|s| {

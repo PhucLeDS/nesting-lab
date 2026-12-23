@@ -55,4 +55,5 @@ pub const LBF_SAMPLE_CONFIG: SampleConfig = SampleConfig {
     n_container_samples: 1000,
     n_focussed_samples: 0,
     n_coord_descents: 3,
+    snd_tl_init: SND_REFINE_CD_TL_RATIOS.0,
 };

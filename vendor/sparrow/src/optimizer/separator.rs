@@ -25,6 +25,8 @@ pub struct SeparatorConfig {
     pub n_workers: usize,
     pub log_level: Level,
     pub sample_config: SampleConfig,
+    // HPFN: opt-in; default keeps `OVERLAP_PROXY_EPSILON_DIAM_RATIO`.
+    pub overlap_epsilon: f32,
 }
 
 pub struct Separator {
@@ -39,7 +41,7 @@ pub struct Separator {
 
 impl Separator {
     pub fn new(prob: SPProblem, mut rng: Xoshiro256PlusPlus, config: SeparatorConfig) -> Self {
-        let ct = CollisionTracker::new(prob.layout());
+        let ct = CollisionTracker::new(prob.layout(), config.overlap_epsilon);
         let workers = (0..config.n_workers).map(|_|
             SeparatorWorker {
                 prob: prob.clone(),
@@ -201,7 +203,7 @@ impl Separator {
             }
             None => {
                 //otherwise, rebuild it
-                self.ct = CollisionTracker::new(self.prob.layout());
+                self.ct = CollisionTracker::new(self.prob.layout(), self.config.overlap_epsilon);
             }
         }
     }
@@ -259,7 +261,7 @@ impl Separator {
         }
 
         //rebuild the collision tracker
-        self.ct = CollisionTracker::new(self.prob.layout());
+        self.ct = CollisionTracker::new(self.prob.layout(), self.config.overlap_epsilon);
 
         //rebuild the workers
         self.workers.iter_mut().for_each(|opt| {

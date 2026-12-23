@@ -106,13 +106,23 @@ pub struct Tuning {
     pub n_container_samples: usize,
     pub n_focussed_samples: usize,
     pub narrow_concavity_cutoff: [f32; 2],
-    /// Not used: a constant in the vendored Sparrow (0.01).
+    /// Smoothing of the overlap measure, as a ratio of the larger diameter.
     pub eps: f32,
-    /// Not used: a constant in the vendored Sparrow (0.01).
+    /// First step of the final refinement, as a ratio of the piece's width.
     pub snd_t0: f32,
 }
 
 impl Tuning {
+    /// The same settings with Sparrow's own `eps` and `snd_t0`.
+    pub fn without_eps(self) -> Self {
+        let sep = DEFAULT_SPARROW_CONFIG.expl_cfg.separator_config;
+        Self {
+            eps: sep.overlap_epsilon,
+            snd_t0: sep.sample_config.snd_tl_init,
+            ..self
+        }
+    }
+
     fn apply(&self, cfg: &mut SparrowConfig) {
         for sep in [
             &mut cfg.expl_cfg.separator_config,
@@ -122,6 +132,8 @@ impl Tuning {
             sep.strike_limit = self.strike_limit;
             sep.sample_config.n_container_samples = self.n_container_samples;
             sep.sample_config.n_focussed_samples = self.n_focussed_samples;
+            sep.sample_config.snd_tl_init = self.snd_t0;
+            sep.overlap_epsilon = self.eps;
         }
         cfg.narrow_concavity_cutoff_ratio = Some(self.narrow_concavity_cutoff.into());
     }
@@ -862,6 +874,7 @@ mod tests {
 
     #[test]
     fn tuning_changes_both_phases_and_nothing_else() {
+        use sparrow::consts::LBF_SAMPLE_CONFIG;
         let numbers = |cfg: &SparrowConfig| {
             [
                 &cfg.expl_cfg.separator_config,
@@ -874,14 +887,17 @@ mod tests {
                     c.n_focussed_samples,
                     c.n_coord_descents,
                 ];
-                (s.iter_no_imprv_limit, s.strike_limit, samples)
+                let ratios = [s.overlap_epsilon, c.snd_tl_init];
+                (s.iter_no_imprv_limit, s.strike_limit, samples, ratios)
             })
         };
         let mut cfg = DEFAULT_SPARROW_CONFIG;
+        let own = [0.01; 2];
         assert_eq!(
             numbers(&cfg),
-            [(200, 3, [50, 25, 3]), (100, 5, [50, 25, 3])]
+            [(200, 3, [50, 25, 3], own), (100, 5, [50, 25, 3], own)]
         );
+        assert_eq!(LBF_SAMPLE_CONFIG.snd_tl_init, 0.01);
         assert_eq!(cfg.narrow_concavity_cutoff_ratio, Some((0.01, 0.01)));
         assert_eq!(StripJob::default().tuning, None);
         let tuning = Tuning {
@@ -894,7 +910,9 @@ mod tests {
             snd_t0: 0.005,
         };
         tuning.apply(&mut cfg);
-        assert_eq!(numbers(&cfg), [(100, 2, [80, 40, 3]); 2]);
+        assert_eq!(numbers(&cfg), [(100, 2, [80, 40, 3], [0.005; 2]); 2]);
+        tuning.without_eps().apply(&mut cfg);
+        assert_eq!(numbers(&cfg), [(100, 2, [80, 40, 3], own); 2]);
         assert_eq!(cfg.narrow_concavity_cutoff_ratio, Some((0.01, 0.01)));
     }
 

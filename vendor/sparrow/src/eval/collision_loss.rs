@@ -77,13 +77,14 @@ impl<'a> CollisionLossEvaluator<'a> {
                         shape,
                         &self.poles_soa,
                         max_loss / weight,
+                        self.ct.overlap_epsilon,
                     )
                     .map(|loss| loss * weight)
                 }
 
                 #[cfg(not(feature = "simd"))]
                 {
-                    let loss = quantify_collision_poly_poly(other_shape, shape) * weight;
+                    let loss = quantify_collision_poly_poly(other_shape, shape, self.ct.overlap_epsilon) * weight;
                     (loss <= max_loss).then_some(loss)
                 }
             }

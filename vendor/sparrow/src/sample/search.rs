@@ -14,6 +14,8 @@ pub struct SampleConfig {
     pub n_container_samples: usize,
     pub n_focussed_samples: usize,
     pub n_coord_descents: usize,
+    // HPFN: opt-in; default keeps `SND_REFINE_CD_TL_RATIOS.0`.
+    pub snd_tl_init: f32,
 }
 
 /// Algorithm 6 and Figure 7 from https://doi.org/10.48550/arXiv.2509.13329
@@ -69,7 +71,7 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
 
     //2. Take the best one and do an even finer coordinate descent refinement
     let final_sample = best_samples.best().map(|s|
-        refine_coord_desc(s, &mut evaluator, final_refine_cd_config(item), rng)
+        refine_coord_desc(s, &mut evaluator, final_refine_cd_config(item, sample_config.snd_tl_init), rng)
     );
 
     debug!("[S] {} samples evaluated, final: {:?}",evaluator.n_evals(),final_sample);
@@ -88,11 +90,11 @@ fn prerefine_cd_config(item: &Item) -> CDConfig {
     }
 }
 
-fn final_refine_cd_config(item: &Item) -> CDConfig {
+fn final_refine_cd_config(item: &Item, tl_init: f32) -> CDConfig {
     let item_min_dim = f32::min(item.shape_cd().bbox().width(), item.shape_cd().bbox().height());
     let wiggle = item.allowed_orientations().rotations() == &RotationRange::Continuous;
     CDConfig {
-        t_step_init: item_min_dim * SND_REFINE_CD_TL_RATIOS.0,
+        t_step_init: item_min_dim * tl_init,
         t_step_limit: item_min_dim * SND_REFINE_CD_TL_RATIOS.1,
         r_step_init: SND_REFINE_CD_R_STEPS.0,
         r_step_limit: SND_REFINE_CD_R_STEPS.1,

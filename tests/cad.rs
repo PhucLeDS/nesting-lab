@@ -5,9 +5,9 @@ use hpfn::{
         CadOptions, Clock, Rng,
         grid::{Facing, Sheet},
         parallel, pattern,
-        shape::{Outline, Pose, Shape, pen},
+        shape::{Outline, Pose, Shape, contact, pen},
     },
-    geom::{self, Point},
+    geom::{self, Point, rotate},
     io::read_instance,
 };
 use std::{
@@ -120,6 +120,39 @@ fn nested_pieces_are_caught_and_notches_are_usable() {
     let low = Pose::new(150., 50.5 + 50., 0.);
     assert!(depth(&u, &base, &block, &low, 1.06) > 0.5);
     assert!(!outer.apart(&Outline::new(&block, &low), 1.002));
+}
+
+/// A push along the normal by the depth separates the pieces.
+#[test]
+fn contacts_point_the_way_out() {
+    let gap = 1.12;
+    let (brick, disk) = (rectangle(100., 40.), circle(30.));
+    for turn in [0., 0.4, 2.] {
+        let at = |x: f64, y: f64, a: f64| {
+            let [x, y] = rotate([x, y], f64::sin_cos(turn));
+            Pose::new(500. + x, 300. + y, a + turn)
+        };
+        let origin = at(0., 0., 0.);
+        let cases = [
+            (&brick, &brick, at(10., 35., 0.), [0., 1.], 5.),
+            (&brick, &brick, at(-95., 3., 0.), [-1., 0.], 5.),
+            (&brick, &disk, at(20., -45., 0.), [0., -1.], 5.),
+            (&disk, &disk, at(57., 0., 0.), [1., 0.], 3.),
+        ];
+        for (a, b, q, normal, depth) in cases {
+            let c = contact(a, &origin, b, &q, gap).unwrap();
+            assert_eq!(c.depth, pen(a, &origin, b, &q, [0.; 2], gap, f64::INFINITY));
+            assert!((c.depth - depth - gap).abs() < 0.1, "{c:?}");
+            let n = rotate(normal, f64::sin_cos(turn));
+            assert!(n[0] * c.normal[0] + n[1] * c.normal[1] > 0.99, "{c:?}");
+            let push = c.depth + 0.1;
+            let (x, y) = (q.x + push * c.normal[0], q.y + push * c.normal[1]);
+            assert!(contact(a, &origin, b, &Pose { x, y, ..q }, gap).is_none());
+            // The other way round, the same push frees the other piece.
+            let back = contact(b, &q, a, &origin, gap).unwrap();
+            assert!(back.normal[0] * c.normal[0] + back.normal[1] * c.normal[1] < -0.99);
+        }
+    }
 }
 
 #[test]

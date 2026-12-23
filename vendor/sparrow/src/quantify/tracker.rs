@@ -17,12 +17,14 @@ pub struct CollisionTracker {
     pub pk_idx_map: SecondaryMap<PItemKey, usize>,
     pub pair_collisions: PairMatrix,
     pub container_collisions: Vec<CTEntry>,
+    /// Smoothing of the overlap proxy, as a ratio of the larger diameter.
+    pub overlap_epsilon: f32,
 }
 
 pub type CTSnapshot = CollisionTracker;
 
 impl CollisionTracker {
-    pub fn new(l: &Layout) -> Self {
+    pub fn new(l: &Layout, overlap_epsilon: f32) -> Self {
         let size = l.placed_items().len();
 
         // Create the tracker
@@ -33,6 +35,7 @@ impl CollisionTracker {
                 .collect(),
             pair_collisions: PairMatrix::new(size),
             container_collisions: vec![CTEntry { weight: 1.0, loss: 0.0 }; size],
+            overlap_epsilon,
         };
 
         // Recompute the loss for all items
@@ -69,7 +72,7 @@ impl CollisionTracker {
                     let shape_other = l.placed_items()[*other_pk].shape();
                     let idx_other = self.pk_idx_map[*other_pk];
 
-                    let loss = quantify_collision_poly_poly(shape, shape_other);
+                    let loss = quantify_collision_poly_poly(shape, shape_other, self.overlap_epsilon);
                     assert!(loss > 0.0, "loss for a collision should be > 0.0");
                     self.pair_collisions[(idx, idx_other)].loss = loss;
                 }

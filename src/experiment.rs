@@ -5,8 +5,9 @@ use crate::{
     Instance, Placement, Solution,
     cad::{
         Axis, CadOptions, Clock,
-        anneal::{AnnealOptions, Lane},
-        build::{Builder, Kit, Ladder, Shift, Strip},
+        anneal::{AnnealOptions, Lane, Method, TemperingOptions},
+        build::{Builder, Kit, Ladder, RowOptions, Shift, Strip},
+        relax::RelaxOptions,
         shape::{self, Shape},
     },
     engine::{self, Tuning, parse_angles, solve_strip},
@@ -20,7 +21,7 @@ use crate::{
     validate::{Mode, validate},
 };
 use clap::ValueEnum;
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -55,11 +56,16 @@ pub enum Source {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Finish {
     Squeeze,
     Anneal,
     Sparrow,
+    RelaxAnneal,
+    /// The next three kinds side by side on one strip.
+    Portfolio,
+    /// Only as a part of `Portfolio`.
+    Tempering,
 }
 
 /// What to do with the time that the plain solver leaves.
@@ -76,7 +82,11 @@ pub enum SpareTime {
 pub enum CellTuning {
     #[default]
     Default,
+    /// `cell_tuned` with Sparrow's own `eps` and `snd_t0`.
     Tuned,
+    /// All of `cell_tuned`.
+    #[serde(rename = "tuned_eps")]
+    TunedEps,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -122,6 +132,15 @@ pub struct FinishRules {
     pub mixed_sparrow_lanes: usize,
 }
 
+/// Threads per kind of finishing lane.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Portfolio {
+    pub relax_anneal: usize,
+    pub anneal: usize,
+    pub tempering: usize,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -150,11 +169,11 @@ pub struct Config {
     pub cell_tuning: CellTuning,
     pub spare: Option<SpareRules>,
     pub cell_tuned: Option<Tuning>,
-    // Settings of steps that this version does not have yet.
-    pub portfolio: Option<IgnoredAny>,
-    pub relax: Option<IgnoredAny>,
-    pub rows: Option<IgnoredAny>,
-    pub tempering: Option<IgnoredAny>,
+    #[serde(default)]
+    pub rows: RowOptions,
+    pub portfolio: Option<Portfolio>,
+    pub relax: Option<RelaxOptions>,
+    pub tempering: Option<TemperingOptions>,
 }
 
 fn along_the_sheet() -> Vec<Axis> {
@@ -173,15 +192,33 @@ impl Config {
         use Finish::*;
         let spare = self.spare_time == SpareTime::Cad;
         let cad = self.source != Source::Hpfn || spare;
-        let known: [&[Finish]; 5] = [
+        let known: [&[Finish]; 7] = [
             &[],
             &[Squeeze],
             &[Squeeze, Anneal],
             &[Squeeze, Sparrow],
             &[Squeeze, Anneal, Sparrow],
+            &[Squeeze, RelaxAnneal],
+            &[Squeeze, Portfolio],
         ];
         if !known.contains(&self.finish.as_slice()) {
             return Err(format!("unsupported finish {:?}", self.finish));
+        }
+        if self.has(RelaxAnneal) || self.has(Portfolio) {
+            if spare {
+                return Err("spare_time does not work with this finish yet".into());
+            }
+            if !self.relax.as_ref().is_some_and(RelaxOptions::valid) {
+                return Err("this finish needs valid relax settings".into());
+            }
+        }
+        if self.has(Portfolio) {
+            let lanes = |p: &self::Portfolio| ![p.relax_anneal, p.anneal, p.tempering].contains(&0);
+            if !self.portfolio.as_ref().is_some_and(lanes)
+                || !self.tempering.as_ref().is_some_and(TemperingOptions::valid)
+            {
+                return Err("portfolio needs valid portfolio and tempering settings".into());
+            }
         }
         if self.finish.is_empty() && self.source != Source::Cad {
             return Err("an empty finish needs the cad source".into());
@@ -189,16 +226,25 @@ impl Config {
         if self.forbid_sparrow && (self.source != Source::Cad || self.has(Sparrow)) {
             return Err("forbid_sparrow needs a run without any Sparrow step".into());
         }
-        let known: [&[Builder]; 3] = [
+        let known: [&[Builder]; 4] = [
             &[Builder::Band, Builder::Left],
             &[Builder::Band],
             &[Builder::Left],
+            &[Builder::Rows],
         ];
         if !known.contains(&self.cad_builders.as_slice()) {
             return Err(format!("unsupported cad_builders {:?}", self.cad_builders));
         }
         if self.cad_axes != [Axis::X] && self.cad_axes != [Axis::X, Axis::Y] {
             return Err(format!("unsupported cad_axes {:?}", self.cad_axes));
+        }
+        if self.cad_builders == [Builder::Rows] {
+            if self.cad_axes.len() > 1 {
+                return Err("rows run along the sheet only".into());
+            }
+            if self.rows.grid_mm != 1. || !(1..=2).contains(&self.rows.types_per_row) {
+                return Err("rows need a grid of 1 mm and 1 or 2 types per row".into());
+            }
         }
         if !cad && (self.cad_builders != known[0] || !self.cad_alternate || self.cad_axes.len() > 1)
         {
@@ -214,7 +260,7 @@ impl Config {
         {
             return Err("spare_time needs positive spare settings".into());
         }
-        if self.cell_tuning == CellTuning::Tuned {
+        if self.cell_tuning != CellTuning::Default {
             if self.source == Source::Cad {
                 return Err("cell_tuning needs HPFN tiles".into());
             }
@@ -225,7 +271,8 @@ impl Config {
                     t.n_container_samples,
                     t.n_focussed_samples,
                 ];
-                let ratios = t.narrow_concavity_cutoff;
+                let [area, depth] = t.narrow_concavity_cutoff;
+                let ratios = [area, depth, t.eps, t.snd_t0];
                 !counts.contains(&0) && ratios.iter().all(|x| x.is_finite() && *x > 0.)
             };
             if !self.cell_tuned.as_ref().is_some_and(positive) {
@@ -299,14 +346,37 @@ impl Config {
         self.finish.contains(&finish)
     }
 
-    /// Annealing threads and Sparrow lanes of one compaction attempt.
-    fn heavy_lanes(&self) -> (usize, usize) {
+    /// Lanes of one compaction attempt. A Sparrow lane has `lane_workers`
+    /// threads, the others have one.
+    fn heavy_lanes(&self) -> Vec<(Finish, usize)> {
+        use Finish::*;
         let r = &self.finish_rules;
-        match (self.has(Finish::Anneal), self.has(Finish::Sparrow)) {
-            (true, true) => (r.mixed_anneal_threads, r.mixed_sparrow_lanes),
-            (true, false) => (r.anneal_threads, 0),
-            (false, true) => (0, r.sparrow_lanes),
-            (false, false) => (0, 0),
+        match (self.finish.as_slice(), &self.portfolio) {
+            ([_, Anneal, Sparrow], _) => vec![
+                (Anneal, r.mixed_anneal_threads),
+                (Sparrow, r.mixed_sparrow_lanes),
+            ],
+            ([_, Sparrow], _) => vec![(Sparrow, r.sparrow_lanes)],
+            ([_, Portfolio], Some(p)) => vec![
+                (RelaxAnneal, p.relax_anneal),
+                (Anneal, p.anneal),
+                (Tempering, p.tempering),
+            ],
+            ([_, kind], _) => vec![(*kind, r.anneal_threads)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// What lane `i` of a kind does on its strip. `None` for Sparrow.
+    fn method(&self, kind: Finish, i: usize) -> Option<Method> {
+        let temperatures = &self.anneal.T0_mm;
+        match kind {
+            Finish::Anneal => Some(Method::Anneal {
+                t0: temperatures[i % temperatures.len()],
+            }),
+            Finish::RelaxAnneal => self.relax.clone().map(Method::RelaxAnneal),
+            Finish::Tempering => self.tempering.clone().map(Method::Tempering),
+            _ => None,
         }
     }
 
@@ -325,7 +395,8 @@ impl Config {
             cell_angles: parse_angles(&h.cell_angles)?,
             cell_tuning: match self.cell_tuning {
                 CellTuning::Default => None,
-                CellTuning::Tuned => self.cell_tuned,
+                CellTuning::Tuned => self.cell_tuned.map(Tuning::without_eps),
+                CellTuning::TunedEps => self.cell_tuned,
             },
             max_k: h.max_k,
             double: h.double,
@@ -615,7 +686,7 @@ impl Run<'_, '_> {
         }
         if let Some((kit, _)) = self.cad.first() {
             self.shapes = Some(kit.shapes.clone());
-        } else if cfg.has(Finish::Anneal) {
+        } else if cfg.heavy_lanes().iter().any(|l| l.0 != Finish::Sparrow) {
             let shapes = shape::prepare(&self.search.inst, c, cfg.threads);
             self.shapes = Some(Arc::new(shapes));
         }
@@ -821,16 +892,21 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Annealing and Sparrow lanes on one strip, or half of them on each of
-    /// two. A win ends all other lanes.
+    /// All finishing lanes on one strip, or half of each kind on each of two. A
+    /// win ends all other lanes.
     fn heavy(&mut self, strips: &[Arc<Strip>], budget: f64, limit: Instant) {
         let cfg = self.cfg;
         let rules = &cfg.finish_rules;
         let begin = Instant::now();
         let end = limit.min(begin + Duration::from_secs_f64(budget));
-        let (anneal, sparrow) = cfg.heavy_lanes();
-        // A strip without a lane would count as failed.
-        let strips = &strips[..strips.len().min(anneal.max(sparrow))];
+        let kinds = cfg.heavy_lanes();
+        // A strip without a lane would count as failed. A portfolio stays
+        // together on one strip.
+        let most = match cfg.has(Finish::Portfolio) {
+            true => 1,
+            false => kinds.iter().map(|k| k.1).max().unwrap_or(0),
+        };
+        let strips = &strips[..strips.len().min(most)];
         let seed = self.next_seed();
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -840,40 +916,41 @@ impl Run<'_, '_> {
                 let _ = sender.send(catch_unwind(AssertUnwindSafe(work)));
             });
         };
-        for i in 0..anneal {
-            let strip = i % strips.len();
-            let (m, axis) = (strips[strip].m, strips[strip].axis);
-            let temperatures = &cfg.anneal.T0_mm;
-            let inst = self.search.inst.clone();
-            let lane = Lane {
-                inst: axis.sheet(&inst),
-                shapes: self.shapes.clone().expect("shapes were prepared"),
-                strip: strips[strip].clone(),
-                opts: cfg.anneal.clone(),
-                t0: temperatures[i / strips.len() % temperatures.len()],
-                seed: seed + i as u64,
-                end,
-                cancel: cancel.clone(),
-            };
-            spawn(Box::new(move || {
-                let check = |sol| checked(&inst, axis.restore(&inst, sol));
-                let won = lane.run(|sol| check(sol).ok().filter(|c| c.0 == m));
-                if won.is_some() {
-                    lane.cancel.store(true, Ordering::Release);
-                }
-                LaneResult {
-                    strip,
-                    kind: Finish::Anneal,
-                    won,
-                    shorter: None,
-                }
-            }));
-        }
-        for i in 0..sparrow {
+        let lanes = kinds
+            .iter()
+            .flat_map(|&(k, count)| (0..count).map(move |i| (k, i)));
+        for (lane, (kind, i)) in lanes.enumerate() {
             let strip = i % strips.len();
             let from = strips[strip].clone();
             let inst = self.search.inst.clone();
             let cancel = cancel.clone();
+            if let Some(method) = cfg.method(kind, i / strips.len()) {
+                let (m, axis) = (from.m, from.axis);
+                let lane = Lane {
+                    inst: axis.sheet(&inst),
+                    shapes: self.shapes.clone().expect("shapes were prepared"),
+                    strip: from,
+                    opts: cfg.anneal.clone(),
+                    method,
+                    seed: seed + lane as u64,
+                    end,
+                    cancel,
+                };
+                spawn(Box::new(move || {
+                    let check = |sol| checked(&inst, axis.restore(&inst, sol));
+                    let won = lane.run(|sol| check(sol).ok().filter(|c| c.0 == m));
+                    if won.is_some() {
+                        lane.cancel.store(true, Ordering::Release);
+                    }
+                    LaneResult {
+                        strip,
+                        kind,
+                        won,
+                        shorter: None,
+                    }
+                }));
+                continue;
+            }
             let workers = cfg.lane_workers;
             let seed = seed + 1000 + i as u64;
             spawn(Box::new(move || {
@@ -899,7 +976,7 @@ impl Run<'_, '_> {
                 }
                 LaneResult {
                     strip,
-                    kind: Finish::Sparrow,
+                    kind,
                     won,
                     shorter,
                 }
@@ -908,7 +985,7 @@ impl Run<'_, '_> {
         drop(tx);
         let mut winner = None;
         let mut shorter: Vec<Option<(f64, Solution)>> = strips.iter().map(|_| None).collect();
-        for remaining in (1..=anneal + sparrow).rev() {
+        for remaining in (1..=kinds.iter().map(|k| k.1).sum::<usize>()).rev() {
             let wait = self
                 .search
                 .drain_until
@@ -936,7 +1013,7 @@ impl Run<'_, '_> {
         cancel.store(true, Ordering::Release);
         let secs = begin.elapsed().as_secs_f64();
         for (i, strip) in strips.iter().enumerate() {
-            for (kind, lanes) in [(Finish::Anneal, anneal), (Finish::Sparrow, sparrow)] {
+            for &(kind, lanes) in &kinds {
                 if lanes > i {
                     self.stats.attempts.push(AttemptStat {
                         m: strip.m,
@@ -1014,6 +1091,7 @@ fn construct(
         &sheets,
         shapes,
         &cfg.cad,
+        &cfg.rows,
         cfg.cad_alternate,
         threads,
         cfg.seed,
@@ -1128,8 +1206,8 @@ mod tests {
     }
 
     const PLAN_W2: &str = include_str!("../bench/plan_w2_4cpu.json");
-    /// Codes of the second study that this version cannot run yet.
-    const LATER: [&str; 4] = ["CG", "CD", "CR", "PZ"];
+    /// Not decided yet, and refused until then.
+    const LATER: [&str; 1] = ["PZ"];
 
     fn configs(plan: &str) -> Vec<Config> {
         let plan: serde_json::Value = serde_json::from_str(plan).unwrap();
@@ -1166,8 +1244,11 @@ mod tests {
                 assert_eq!((opts.threads, opts.lane_workers), (threads, workers));
                 // Three HPFN lanes. The CAD core gets the rest while they run.
                 assert_eq!(opts.spare_threads(), threads - 3 * workers);
-                let (anneal, sparrow) = cfg.heavy_lanes();
-                let used = anneal + sparrow * cfg.lane_workers;
+                let threads_of = |&(kind, count): &(Finish, usize)| match kind {
+                    Finish::Sparrow => count * cfg.lane_workers,
+                    _ => count,
+                };
+                let used: usize = cfg.heavy_lanes().iter().map(threads_of).sum();
                 let expected = if cfg.finish.len() > 1 { threads } else { 0 };
                 assert_eq!(used, expected, "{}", cfg.code);
                 if cfg.spare_time == SpareTime::Cad {
@@ -1184,11 +1265,14 @@ mod tests {
             let plan = config(code).plan().unwrap();
             assert_eq!(format!("{plan:?}"), format!("{plain:?}"), "{code}");
         }
-        // The tuned code differs by its Sparrow settings only.
-        let (mut tuned, after) = config("HT").plan().unwrap();
-        let tuning = tuned.cell_tuning.take().unwrap();
-        assert_eq!((tuning.iter_no_imprv_limit, tuning.strike_limit), (100, 2));
-        assert_eq!(format!("{:?}", (tuned, after)), format!("{plain:?}"));
+        // The tuned codes differ by their Sparrow settings only.
+        for (code, ratio) in [("HT", 0.01), ("HE", 0.005)] {
+            let (mut tuned, after) = config(code).plan().unwrap();
+            let tuning = tuned.cell_tuning.take().unwrap();
+            assert_eq!((tuning.iter_no_imprv_limit, tuning.strike_limit), (100, 2));
+            assert_eq!([tuning.eps, tuning.snd_t0], [ratio; 2]);
+            assert_eq!(format!("{:?}", (tuned, after)), format!("{plain:?}"));
+        }
         for code in ["MA", "CA", "CS", "CY"] {
             let (opts, after) = config(code).plan().unwrap();
             assert_eq!((opts.strategy, after), (Strategy::A, After::Shelf));
@@ -1270,18 +1354,23 @@ mod tests {
         assert_eq!(best.n(), m);
 
         let inst = Arc::new(inst);
-        let lane = Lane {
-            inst: Axis::Y.sheet(&inst),
-            shapes: Arc::new(shape::prepare(&inst, &CadOptions::default(), 1)),
-            strip: Arc::new(strip),
-            opts: AnnealOptions::default(),
-            t0: 0.12,
-            seed: 1,
-            end: Instant::now() + Duration::from_secs(20),
-            cancel: Arc::default(),
-        };
-        let won = lane.run(|sol| checked(&inst, Axis::Y.restore(&inst, sol)).ok());
-        assert_eq!(won.unwrap().0, m);
+        let strip = Arc::new(strip);
+        let shapes = Arc::new(shape::prepare(&inst, &CadOptions::default(), 1));
+        let cfg = config("CD");
+        for kind in [Finish::Anneal, Finish::RelaxAnneal, Finish::Tempering] {
+            let lane = Lane {
+                inst: Axis::Y.sheet(&inst),
+                shapes: shapes.clone(),
+                strip: strip.clone(),
+                opts: AnnealOptions::default(),
+                method: cfg.method(kind, 1).unwrap(),
+                seed: 1,
+                end: Instant::now() + Duration::from_secs(20),
+                cancel: Arc::default(),
+            };
+            let won = lane.run(|sol| checked(&inst, Axis::Y.restore(&inst, sol)).ok());
+            assert_eq!(won.unwrap().0, m, "{kind:?}");
+        }
     }
 
     #[test]

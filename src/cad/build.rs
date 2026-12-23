@@ -1,6 +1,8 @@
 //! Whole-strip construction: bands of repeating rows chosen by a knapsack, or
 //! plain leftmost filling, repeated with small changes to the recipe. The
 //! ladder keeps the shortest strip per set count, even beyond the sheet.
+mod rows;
+
 use super::{
     Axis, CadOptions, Clock, Rng,
     grid::{Facing, Sheet},
@@ -9,6 +11,8 @@ use super::{
     shape::{Outline, Pose, Shape},
 };
 use crate::{Instance, Solution, geom::Bounds, geom::rotate};
+pub use rows::RowOptions;
+use rows::{Lane, Row, RowRecipe, Skyline, lanes};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
@@ -48,7 +52,12 @@ const SLIDE_MIN_MM: f64 = 0.05;
 pub enum Builder {
     Band,
     Left,
+    Rows,
 }
+
+/// Part of the time in which every rows build picks its rows afresh. After it,
+/// builds change the best one.
+const FRESH_SHARE: f64 = 0.4;
 
 /// Rows of one pattern along one lattice direction.
 struct Band {
@@ -72,6 +81,8 @@ pub struct Kit {
     scale: f64,
     bands: Vec<Vec<Band>>,
     facings: Vec<Vec<Facing>>,
+    rows: RowOptions,
+    lanes: Vec<Vec<Lane>>,
 }
 
 fn bands(shape: &Shape, patterns: &[Pattern], width: f64) -> Vec<Band> {
@@ -164,10 +175,12 @@ fn keep_fitting(mut all: Vec<Facing>, width: f64) -> Vec<Facing> {
 
 impl Kit {
     /// One kit per axis, all from the same patterns.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         sheets: &[(Axis, Arc<Instance>)],
         shapes: Arc<Vec<Shape>>,
         opts: &CadOptions,
+        rows: &RowOptions,
         alternate: bool,
         threads: usize,
         seed: u64,
@@ -191,6 +204,7 @@ impl Kit {
                 (
                     bands(shape, &found, width),
                     facings(shape, &found, alternate, width),
+                    lanes(shape, &found, alternate, width),
                 )
             };
             sheets.iter().map(|(_, s)| on(s.w)).collect::<Vec<_>>()
@@ -208,12 +222,15 @@ impl Kit {
                 },
                 bands: Vec::new(),
                 facings: Vec::new(),
+                rows: rows.clone(),
+                lanes: Vec::new(),
             })
             .collect();
         for made in made {
-            for (kit, (bands, facings)) in kits.iter_mut().zip(made) {
+            for (kit, (bands, facings, lanes)) in kits.iter_mut().zip(made) {
                 kit.bands.push(bands);
                 kit.facings.push(facings);
+                kit.lanes.push(lanes);
             }
         }
         kits
@@ -239,6 +256,13 @@ struct Table<'k> {
     len: f64,
     /// Give up a build as soon as it is longer than this.
     limit: f64,
+    /// Used by `rows` only: the upper edge, and both as they were before a
+    /// trial row.
+    skyline: Skyline,
+    below: Sheet,
+    edge: Skyline,
+    /// Rows of the last build that hold a piece.
+    used: Vec<Row>,
 }
 
 struct Track {
@@ -264,6 +288,10 @@ impl<'k> Table<'k> {
             trial: Outline::default(),
             len: 0.,
             limit: f64::INFINITY,
+            skyline: Skyline::default(),
+            below: Sheet::default(),
+            edge: Skyline::default(),
+            used: Vec::new(),
         }
     }
 
@@ -367,8 +395,9 @@ impl<'k> Table<'k> {
         Some(self.slide(t, f, pose, 0.))
     }
 
-    /// Place `count` pieces, each at the leftmost spot over all angles.
-    fn fill(&mut self, t: usize, count: usize, recipe: &Recipe) -> bool {
+    /// Place `count` pieces, each at the leftmost spot over all angles, from
+    /// column `from` on.
+    fn fill(&mut self, t: usize, count: usize, recipe: &Recipe, from: usize) -> bool {
         let kit = self.kit;
         let width = kit.inst.w;
         let (alpha, up) = (recipe.alpha[t], recipe.up[t]);
@@ -384,7 +413,7 @@ impl<'k> Table<'k> {
         let key = |lane: usize, x: usize| ((x as f64 + alpha * lanes[lane].0.w) * 1024.) as u64;
         let mut heap: BinaryHeap<_> = (0..lanes.len())
             .flat_map(|lane| (0..lanes[lane].1).map(move |rank| (lane, rank)))
-            .map(|(lane, rank)| Reverse((key(lane, 0), lane, rank, 0)))
+            .map(|(lane, rank)| Reverse((key(lane, from), lane, rank, from)))
             .collect();
         for _ in 0..count {
             let mut steps = 0u32;
@@ -525,13 +554,26 @@ impl<'k> Table<'k> {
             .iter()
             .map(|t| m * t.qty as usize)
             .collect();
-        if builder == Builder::Band && !self.zones(recipe, &mut left) {
+        let begun = match builder {
+            Builder::Band => self.zones(recipe, &mut left),
+            Builder::Left => true,
+            Builder::Rows => self.rows(recipe, &mut left),
+        };
+        if !begun {
             return false;
         }
-        recipe
-            .order
-            .iter()
-            .all(|&t| left[t] == 0 || self.fill(t, left[t], recipe))
+        self.fill_all(recipe, &left, builder)
+    }
+
+    /// Place the pieces that are left, type by type.
+    fn fill_all(&mut self, recipe: &Recipe, left: &[usize], builder: Builder) -> bool {
+        recipe.order.iter().all(|&t| {
+            let from = match builder {
+                Builder::Rows => self.room(t, recipe),
+                _ => 0,
+            };
+            left[t] == 0 || self.fill(t, left[t], recipe, from)
+        })
     }
 }
 
@@ -544,6 +586,7 @@ struct Recipe {
     angles: Vec<Vec<usize>>,
     bias: Vec<f64>,
     loose: Vec<bool>,
+    rows: RowRecipe,
 }
 
 impl Recipe {
@@ -551,6 +594,7 @@ impl Recipe {
         let n = kit.shapes.len();
         let mut order: Vec<_> = (0..n).collect();
         order.sort_by(|&a, &b| kit.shapes[b].area.total_cmp(&kit.shapes[a].area));
+        let small = |s: &Shape| s.area < kit.opts.small_piece_mm2;
         Self {
             order,
             alpha: vec![1.; n],
@@ -560,11 +604,15 @@ impl Recipe {
             loose: (0..n)
                 .map(|t| kit.bands[t].is_empty() || kit.shapes[t].area < kit.opts.small_piece_mm2)
                 .collect(),
+            rows: RowRecipe::new(kit.shapes.iter().map(small).collect()),
         }
     }
 
     fn change(&mut self, builder: Builder, kit: &Kit, rng: &mut Rng) {
         let n = self.order.len();
+        if builder == Builder::Rows && rng.below(4) > 0 {
+            return self.rows.change(&kit.lanes, rng);
+        }
         let t = rng.below(n);
         match (builder, rng.below(5)) {
             (Builder::Band, 0 | 1) => self.bias[t] *= (BIAS_SPREAD * rng.normal()).exp(),
@@ -577,12 +625,12 @@ impl Recipe {
                 self.order.swap(t, rng.below(n));
                 self.alpha[t] = MAX_ALPHA * rng.unit();
             }
-            (Builder::Left, 0) => {
+            (Builder::Left | Builder::Rows, 0) => {
                 // Neighbors in the order, so large pieces stay early.
                 let other = (t + rng.below(5)).saturating_sub(2).min(n - 1);
                 self.order.swap(t, other);
             }
-            (Builder::Left, 1) => {
+            (Builder::Left | Builder::Rows, 1) => {
                 let all = kit.facings[t].len();
                 let full = rng.below(3) == 0;
                 self.angles[t] = (0..all).filter(|_| full || rng.unit() < 0.4).collect();
@@ -590,14 +638,14 @@ impl Recipe {
                     self.angles[t].push(rng.below(all));
                 }
             }
-            (Builder::Left, 2) => {
+            (Builder::Left | Builder::Rows, 2) => {
                 self.alpha[t] = if rng.unit() < 0.4 {
                     1.
                 } else {
                     MAX_ALPHA * rng.unit()
                 };
             }
-            (Builder::Left, 3) => {
+            (Builder::Left | Builder::Rows, 3) => {
                 let moved = self.order.remove(t);
                 self.order.insert(rng.below(n), moved);
             }
@@ -867,7 +915,10 @@ impl Shift<'_> {
                 (goal, kept_len) = (m, f64::INFINITY);
             }
             let mut recipe = kept.clone();
-            if !first {
+            let progress = begin.elapsed().as_secs_f64() / total;
+            if !first && builder == Builder::Rows && progress < FRESH_SHARE {
+                recipe.rows.restart(&kit.lanes, &mut rng);
+            } else if !first {
                 for _ in 0..1 + rng.below(3) {
                     recipe.change(builder, kit, &mut rng);
                 }
@@ -881,8 +932,12 @@ impl Shift<'_> {
             if !done && self.clock.out() {
                 break;
             }
+            if done && builder == Builder::Rows && table.len <= table.limit {
+                table.reflow(&recipe, &mut rng);
+            }
             if done && table.len <= table.limit {
                 (kept, kept_len) = (recipe, table.len);
+                kept.rows.rows.clone_from(&table.used);
                 self.keep(axis, &table, builder, m);
             }
             ladder.finish_build(m);
@@ -897,6 +952,7 @@ impl Shift<'_> {
         let from = match builder {
             Builder::Band => "band",
             Builder::Left => "left",
+            Builder::Rows => "rows",
         };
         let sol = number(&kit.inst, &kit.shapes, &table.placed);
         let strip = Arc::new(Strip::new(m, kit.axis, from, table.len, sol));
@@ -977,7 +1033,16 @@ mod tests {
             end: Instant::now() + Duration::from_secs(5),
             cancel: &cancel,
         };
-        Kit::new(&sheets, shapes, &opts, true, 2, 1, clock)
+        Kit::new(
+            &sheets,
+            shapes,
+            &opts,
+            &RowOptions::default(),
+            true,
+            2,
+            1,
+            clock,
+        )
     }
 
     /// No piece equals its mirror image, so only a turn brings a layout back.
@@ -1007,6 +1072,37 @@ mod tests {
             // The layout leaves the short side free, not the long one.
             let report = validate(&inst, &emit(&inst, &sol), Mode::Strict).unwrap();
             assert_eq!((report.n_valid, report.ne), (m, 0));
+        }
+    }
+
+    #[test]
+    fn rows_hold_every_piece_and_a_refill_never_makes_them_longer() {
+        let text = format!(r#"{{"L":1500,"W":420,{CHIRAL}"#);
+        let inst = parse_instance(&text).unwrap();
+        let kit = kits(inst.clone(), &[Axis::X]).remove(0);
+        let cancel = AtomicBool::new(false);
+        let clock = Clock {
+            end: Instant::now() + Duration::from_secs(20),
+            cancel: &cancel,
+        };
+        let mut table = Table::new(&kit, clock);
+        let mut rng = Rng::new(3);
+        let mut recipe = Recipe::new(&kit);
+        let m = 12;
+        for turn in 0..8 {
+            assert!(table.build(Builder::Rows, &recipe, m), "{turn}");
+            assert!(!table.used.is_empty());
+            let len = table.len;
+            table.reflow(&recipe, &mut rng);
+            assert!(table.len <= len, "{turn}: {} after {len}", table.len);
+            let sol = number(&kit.inst, &kit.shapes, &table.placed);
+            assert_eq!(sol.placements.len(), 3 * m);
+            assert!(table.len <= inst.l, "{turn}: {}", table.len);
+            let (n, _) = checked(&inst, sol).unwrap();
+            assert_eq!(n, m, "{turn}");
+            // Go on from the rows that were laid, as a worker does.
+            recipe.rows.rows.clone_from(&table.used);
+            recipe.change(Builder::Rows, &kit, &mut rng);
         }
     }
 
@@ -1051,7 +1147,17 @@ mod tests {
             cancel: &cancel,
         };
         let sheets = [(Axis::X, Arc::new(inst))];
-        let kit = Kit::new(&sheets, shapes, &opts, true, 2, 1, clock).remove(0);
+        let kit = Kit::new(
+            &sheets,
+            shapes,
+            &opts,
+            &RowOptions::default(),
+            true,
+            2,
+            1,
+            clock,
+        )
+        .remove(0);
         let ladder = Ladder::new(&kit);
         let mut table = Table::new(&kit, clock);
         assert!(table.build(Builder::Left, &Recipe::new(&kit), 7));
