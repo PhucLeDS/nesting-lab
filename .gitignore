@@ -1,0 +1,12 @@
+.handoff/
+/data/
+target/
+dashboard/node_modules/
+# Bench output: keep only the per-config metric CSVs and the summary.
+results/*
+!results/*.csv
+!results/summary.md
+
+
+# Windows shortcuts made by tools/make-shortcuts.ps1 (absolute paths)
+*.lnk
