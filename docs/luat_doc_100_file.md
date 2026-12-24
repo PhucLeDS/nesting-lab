@@ -61,9 +61,14 @@ Báo tổng số bộ và số file tăng, không tính p. Lượt PE lỗi khô
 
 ## Chọn nền cho đợt sau
 
-- Trong PE và PZ, mã nào đạt ở phép so với mốc thì được xét. Cả hai đạt thì lấy mã có tổng vải thừa ít hơn.
-- Không mã nào đạt thì dùng PA.
-- Nền này vẫn phải nghiệm thu lại một lần trên 100 file khác chưa dùng.
+Xét lần lượt, dừng ở nhánh đầu tiên đúng:
+
+1. **PE hoặc PZ đạt** ở phép so với mốc: lấy mã đạt. Cả hai đạt thì lấy mã có tổng vải thừa ít hơn.
+2. **Chỉ HE đạt** (câu hỏi chính): dùng PE, vì PE = HE + CAD trong giờ thừa. Điều kiện, xét trên cả 100 file: PE không có lượt lỗi và không có file nào số bộ cuối < `n_hpfn`. Không thỏa điều kiện thì dùng HE.
+3. **Cả HE, PE, PZ đều không đạt**: dùng PA.
+
+- Chọn PE ở nhánh 2 **không** có nghĩa là PE đã được xác nhận tốt hơn mốc.
+- Dù chọn nhánh nào, nền vẫn phải nghiệm thu lại một lần trên 100 file khác chưa dùng.
 
 ## Lưu ý
 

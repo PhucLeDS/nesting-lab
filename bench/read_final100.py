@@ -21,10 +21,14 @@ def failed(row):
     return row["status"] not in ("ok", "empty")
 
 
-def choose(p, waste):
-    """The base for the next round: the passing code with less waste, else PA."""
+def choose(p_main, p, waste, pe_bad):
+    """The branch of the rule and the base for the next round. pe_bad lists the files where PE failed or lost sets."""
     passed = [c for c in ("PE", "PZ") if p[c] <= ALPHA]
-    return min(passed, key=waste.get) if passed else "PA"
+    if passed:
+        return 1, min(passed, key=waste.get)
+    if p_main <= ALPHA:
+        return 2, "HE" if pe_bad else "PE"
+    return 3, "PA"
 
 
 def judge(files, rows):
@@ -46,8 +50,10 @@ def judge(files, rows):
     p = max_t(second, random.Random(SEED))
     cad = {f: rows[f, "PE"]["n"] - rows[f, "PE"]["stats"]["n_hpfn"] for f in kept if not failed(rows[f, "PE"])}
     waste = {c: sum(wa[c]) for c in ("HE", "PE", "PZ")}
+    p_main = max_t({"HE": gain["HE"]}, random.Random(SEED))["HE"]
+    pe_bad = [f for f in files if failed(rows[f, "PE"]) or rows[f, "PE"]["n"] < rows[f, "PE"]["stats"]["n_hpfn"]]
     return dict(files=files, kept=kept, dropped=both, main=gain["HE"], second=second, waste=waste, cad=cad,
-                p_main=max_t({"HE": gain["HE"]}, random.Random(SEED))["HE"], p=p, base=choose(p, waste),
+                p_main=p_main, p=p, pe_bad=pe_bad, base=choose(p_main, p, waste, pe_bad),
                 errors=[(f, c, rows[f, c]["status"]) for f in files for c in CODES if failed(rows[f, c])])
 
 
@@ -57,6 +63,11 @@ def render(r):
     head = ["| Phép so | Lợi (m²) | p một phía | p ≤ 0,05 |", "|---|---:|---:|---|"]
     names = {"PE": "PE so với mốc", "PE-HE": "PE so với HE", "PZ": "PZ so với mốc"}
     up = [f for f, x in r["cad"].items() if x > 0]
+    branch, base = r["base"]
+    why = {(1, base): "PE hoặc PZ đạt so với mốc. Tổng vải thừa: " + ", ".join(f"{c} {fmt(r['waste'][c])} m²" for c in ("PE", "PZ")) + ".",
+           (2, "PE"): "chỉ HE đạt, và PE = HE + CAD trong giờ thừa. **Không** có nghĩa là PE đã được xác nhận tốt hơn mốc.",
+           (2, "HE"): f"chỉ HE đạt, nhưng PE lỗi hoặc mất bộ so với n_hpfn ở file: {', '.join(r['pe_bad'])}.",
+           (3, "PA"): "cả HE, PE, PZ đều không đạt."}[branch, base]
     L = ["# Kết luận theo docs/luat_doc_100_file.md", "",
          f"- Số file: {len(r['files'])}, dùng {len(r['kept'])}.",
          f"- File bị loại vì cả H0 và HR lỗi: {', '.join(r['dropped']) or 'không có'}.",
@@ -71,8 +82,7 @@ def render(r):
     L += ["## Đóng góp của CAD trong lượt PE", "",
           f"CAD thêm {sum(r['cad'].values())} bộ, tăng ở {len(up)}/{len(r['cad'])} file: {', '.join(up) or 'không có'}.", "",
           "## Nền cho đợt sau", "",
-          f"**{r['base']}**. " + ("Cả PE và PZ đều không đạt so với mốc." if r["base"] == "PA" else
-                                  "Tổng vải thừa: " + ", ".join(f"{c} {fmt(r['waste'][c])} m²" for c in ("PE", "PZ")) + "."),
+          f"**{base}** (nhánh {branch}): {why}", "",
           "Nền này vẫn phải nghiệm thu lại một lần trên 100 file khác chưa dùng."]
     return "\n".join(L)
 
@@ -80,12 +90,15 @@ def render(r):
 def selftest():
     files = [f"{i:06}" for i in range(20)]
 
-    def row(c, n, status="ok"):  # a 9 m² sheet with sets of 1 m²
-        return dict(status=status, n=n, wa_mm2=(9 - n) * 1e6, host_id="x", stats=dict(n_hpfn=6) if c == "PE" else None)
-    rows = {(f, c): row(c, n) for f in files for c, n in zip(CODES, (5, 5, 6, 7, 5))}
+    def row(c, n, status="ok", n_hpfn=6):  # a 9 m² sheet with sets of 1 m²
+        return dict(status=status, n=n, wa_mm2=(9 - n) * 1e6, host_id="x", stats=dict(n_hpfn=n_hpfn) if c == "PE" else None)
+
+    def table(*sets, n_hpfn=6):
+        return {(f, c): row(c, n, n_hpfn=n_hpfn) for f in files for c, n in zip(CODES, sets)}
+    rows = table(5, 5, 6, 7, 5)
     clean = judge(files, rows)
     need(clean["main"] == [1] * 20 and clean["second"] == {"PE": [2] * 20, "PE-HE": [1] * 20, "PZ": [0] * 20}, "plain gains")
-    need(clean["p_main"] < 0.001 and clean["p"]["PE"] < 0.001 and clean["p"]["PZ"] > ALPHA and clean["base"] == "PE", "plain verdicts")
+    need(clean["p_main"] < 0.001 and clean["p"]["PE"] < 0.001 and clean["p"]["PZ"] > ALPHA and clean["base"] == (1, "PE"), "plain verdicts")
     need(sum(clean["cad"].values()) == 20 and not clean["errors"] and not clean["dropped"], "plain CAD part")
 
     rows[files[0], "H0"] = row("H0", 0, "crash")  # the reference is HR alone
@@ -101,9 +114,20 @@ def selftest():
     text = render(r)
     need(f"loại vì cả H0 và HR lỗi: {files[2]}." in text and f"{files[0]} H0 (crash)" in text, "failed runs in the text")
 
-    need(choose({"PE": 0.05, "PZ": 0.01}, {"PE": 9, "PZ": 8}) == "PZ", "both pass")
-    need(choose({"PE": 0.05, "PZ": 0.051}, {"PE": 9, "PZ": 8}) == "PE", "one passes")
-    need(choose({"PE": 0.06, "PZ": 0.06}, {"PE": 9, "PZ": 8}) == "PA", "none passes")
+    need(choose(0.9, {"PE": 0.05, "PZ": 0.01}, {"PE": 9, "PZ": 8}, []) == (1, "PZ"), "both pass")
+    need(choose(0.9, {"PE": 0.05, "PZ": 0.051}, {"PE": 9, "PZ": 8}, []) == (1, "PE"), "one passes")
+    # Only HE passes: PE is the base, unless one of its runs failed or lost sets, even on a dropped file.
+    only_he = table(5, 5, 6, 5, 5, n_hpfn=5)
+    r = judge(files, only_he)
+    need(r["base"] == (2, "PE") and "**PE** (nhánh 2)" in render(r) and "**Không** có nghĩa là PE đã" in render(r), "only HE passes")
+    f = files[0]
+    crash, lost = dict(row("PE", 0, "crash"), stats=None), row("PE", 5, n_hpfn=6)
+    gone = {(f, c): row(c, 0, "crash") for c in ("H0", "HR")}
+    for change in ({(f, "PE"): crash}, {(f, "PE"): lost}, {**gone, (f, "PE"): crash}):
+        r = judge(files, {**only_he, **change})
+        need(r["base"] == (2, "HE") and f"ở file: {f}." in render(r), "only HE passes and PE is not sound")
+    r = judge(files, table(5, 5, 5, 5, 5, n_hpfn=5))
+    need(r["base"] == (3, "PA") and "**PA** (nhánh 3)" in render(r), "none passes")
     del rows[files[5], "PZ"]
     try:
         judge(files, rows)
