@@ -52,7 +52,7 @@ fn configs() -> Vec<(String, Value)> {
 fn configs_w2() -> Vec<(String, Value)> {
     let mut all = configs_of(PLAN_W2);
     let new = [
-        "PA", "PX", "PY", "CY", "HT", "HE", "TM", "TP", "CR", "CG", "CD", "PZ",
+        "PA", "PX", "PY", "CY", "HT", "HE", "TM", "TP", "PE", "CR", "CG", "CD", "PZ",
     ];
     all.retain(|(id, _)| new.contains(&id.as_str()));
     all
@@ -373,7 +373,7 @@ fn spare_time_keeps_the_solver_result_and_adds_to_it() {
         // Tuned tiles may hold another number of sets.
         match code {
             "TM" => assert_eq!(stats.n_hpfn, 0),
-            "TP" | "PZ" => assert!(stats.n_hpfn > 0, "{code}"),
+            "TP" | "PE" | "PZ" => assert!(stats.n_hpfn > 0, "{code}"),
             _ => assert_eq!(stats.n_hpfn, plain.n, "{code}"),
         }
         let across = stats.strips.iter().any(|s| s.axis == Axis::Y);
@@ -386,7 +386,7 @@ fn spare_time_keeps_the_solver_result_and_adds_to_it() {
             _ => assert!(heavy.all(|a| a.kind == Finish::Anneal), "{code}"),
         }
     };
-    for group in [&["PA", "PX", "PY", "HT"][..], &["TM", "TP", "PZ"]] {
+    for group in [&["PA", "PX", "PY", "HT"][..], &["TM", "TP", "PE", "PZ"]] {
         std::thread::scope(|s| {
             for &code in group {
                 let check = &check;
@@ -623,6 +623,7 @@ fn a_timeout_in_any_stage_returns_a_valid_layout_in_time() {
         ("CD", 108.),
         ("TM", 98.),
         ("TP", 80.),
+        ("PE", 80.),
         ("PZ", 80.),
         ("PZ", 97.),
     ];

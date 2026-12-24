@@ -91,6 +91,11 @@
    "to": "HE"
   },
   {
+   "ask": "Thêm CAD trong giờ thừa vào HE?",
+   "from": "HE",
+   "to": "PE"
+  },
+  {
    "ask": "Thêm CAD chạy song song vào HT?",
    "from": "HT",
    "to": "TM"
@@ -538,6 +543,22 @@
     "forbid_sparrow": false,
     "spare_time": "cad",
     "cell_tuning": "tuned"
+   }
+  },
+  {
+   "id": "PE",
+   "label": "như PA, viên kiểu HE",
+   "exe": "new",
+   "sparrow": true,
+   "config": {
+    "source": "hpfn",
+    "finish": [
+     "squeeze",
+     "anneal"
+    ],
+    "forbid_sparrow": false,
+    "spare_time": "cad",
+    "cell_tuning": "tuned_eps"
    }
   },
   {

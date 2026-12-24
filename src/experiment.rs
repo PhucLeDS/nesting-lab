@@ -1274,14 +1274,19 @@ mod tests {
         }
     }
 
-    /// The combined codes get the tiles of HT and all else from their base.
+    /// The combined codes get the tiles of HT or HE and all else from their base.
     #[test]
     fn combined_codes_differ_from_their_base_by_one_setting() {
-        let tuning = config("HT").options().unwrap().cell_tuning;
-        assert!(tuning.is_some());
-        for (code, base) in [("TM", "MA"), ("TP", "PA"), ("PZ", "PA")] {
-            let (mut cfg, mut base) = (config(code), config(base));
-            assert_eq!(cfg.cell_tuning, CellTuning::Tuned);
+        for (code, base, tiles) in [
+            ("TM", "MA", "HT"),
+            ("TP", "PA", "HT"),
+            ("PZ", "PA", "HT"),
+            ("PE", "PA", "HE"),
+        ] {
+            let (mut cfg, mut base, tiles) = (config(code), config(base), config(tiles));
+            let tuning = tiles.options().unwrap().cell_tuning;
+            assert!(tuning.is_some());
+            assert_eq!(cfg.cell_tuning, tiles.cell_tuning, "{code}");
             let (mut opts, after) = cfg.plan().unwrap();
             assert_eq!(opts.cell_tuning.take(), tuning, "{code}");
             let plan = base.plan().unwrap();
