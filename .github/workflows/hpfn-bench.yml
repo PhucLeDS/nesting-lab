@@ -39,16 +39,19 @@ jobs:
     timeout-minutes: 60
     outputs:
       files: ${{ steps.list.outputs.files }}
+      ref_sha: ${{ steps.build.outputs.ref_sha }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - run: python3 bench/hpfn_lab.py selftest | tail -1
       - name: Build both binaries
+        id: build
         env:
           REF: ${{ inputs.ref_commit }}
         run: |
           git worktree add ../ref "$REF"
+          echo "ref_sha=$(git -C ../ref rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           bash bench/build.sh ../ref bins/hpfn_orig
           bash bench/build.sh . bins/hpfn_new
       - id: list
@@ -63,7 +66,8 @@ jobs:
         with:
           name: bins
           path: bins
-          retention-days: 7
+          overwrite: true
+          retention-days: 90
 
   bench:
     needs: prepare
@@ -75,6 +79,8 @@ jobs:
         files: ${{ fromJSON(needs.prepare.outputs.files) }}
     env:
       HPFN_KEY: ${{ secrets.HPFN_KEY }}
+      FILES: ${{ matrix.files }}
+      JOB_INDEX: ${{ strategy.job-index }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -84,23 +90,25 @@ jobs:
       - run: bash bench/crypt.sh open bench/data.enc data
       - run: |
           pick=(); [ "$CODES" = all ] || pick=(--codes "$CODES")
-          bash bench/run_part.sh "$PLAN" bins data run --files ${{ matrix.files }} "${pick[@]}"
+          bash bench/run_part.sh "$PLAN" bins data run --files "$FILES" "${pick[@]}"
       - name: Pack results
         if: always()
         run: |
+          printf '{"job": %d, "attempt": %d, "files": "%s", "image": "%s"}\n' \
+            $((JOB_INDEX + 1)) "$GITHUB_RUN_ATTEMPT" "$FILES" "$ImageOS $ImageVersion" > run/job.json
           # The layouts are most of the data and no number needs them, so they travel on their own.
           mkdir layouts
           find run -name output.json -exec cp --parents -t layouts {} +
           find run -name output.json -delete
-          bash bench/crypt.sh pack run runs-${{ matrix.files }}.enc
-          bash bench/crypt.sh pack layouts layouts-${{ matrix.files }}.enc
+          bash bench/crypt.sh pack run "runs-$FILES.enc"
+          bash bench/crypt.sh pack layouts "layouts-$FILES.enc"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: runs-${{ matrix.files }}
           path: runs-${{ matrix.files }}.enc
           overwrite: true
-          retention-days: 7
+          retention-days: 90
       - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true
@@ -108,10 +116,10 @@ jobs:
           name: layouts-${{ matrix.files }}
           path: layouts-${{ matrix.files }}.enc
           overwrite: true
-          retention-days: 7
+          retention-days: 90
 
   report:
-    needs: bench
+    needs: [prepare, bench]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -124,24 +132,30 @@ jobs:
           pattern: runs-*
           path: enc
           merge-multiple: true
-      - run: |
-          args=()
-          for f in enc/*.enc; do
-            d=runs/$(basename "$f" .enc); bash bench/crypt.sh open "$f" "$d"; args+=(--run "$d")
-          done
+      - name: Open the packages and keep the original logs
+        run: |
+          for f in enc/*.enc; do bash bench/crypt.sh open "$f" "runs/$(basename "$f" .enc)"; done
+          mkdir report
+          tar -czf report/logs.tar.gz runs
+      - name: Report
+        if: ${{ !contains(inputs.plan, 'full1000') }}
+        run: |
+          args=(); for d in runs/*; do args+=(--run "$d"); done
           [ "$CODES" = all ] || args+=(--codes "$CODES")
           python3 bench/hpfn_lab.py report "${args[@]}" --out report
           cat report/report.md >> "$GITHUB_STEP_SUMMARY"
-          bash bench/crypt.sh pack runs report/runs.enc
-      - name: Conclusion by docs/luat_doc_1000_file.md
+      - name: Report by docs/luat_doc_1000_file.md
         if: contains(inputs.plan, 'full1000')
+        env:
+          REF: ${{ inputs.ref_commit }}
+          REF_SHA: ${{ needs.prepare.outputs.ref_sha }}
         run: |
-          python3 bench/read_full1000.py runs > report/ket_luan.md
-          cat report/ket_luan.md >> "$GITHUB_STEP_SUMMARY"
+          python3 bench/read_full1000.py runs report
+          cat report/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: report
           path: report
           overwrite: true
-          retention-days: 30
+          retention-days: 90
