@@ -1,4 +1,5 @@
-# Tests this repository's own solver: one job per input file, all codes of that file on one machine.
+# Tests this repository's own solver: one job per input file (or files_per_job of the plan, as a matrix holds
+# at most 256 jobs), all codes of a file on one machine.
 name: hpfn-bench
 on:
   workflow_dispatch:
@@ -6,8 +7,15 @@ on:
       plan:
         description: Smoke test first, then the full study
         type: choice
-        options: [plan_w2_smoke_4cpu, plan_w2_4cpu, plan_final100_4cpu, plan_smoke_4cpu, plan_v5_4cpu]
-        default: plan_w2_smoke_4cpu
+        options:
+          - plan_full1000_smoke_4cpu
+          - plan_full1000_4cpu
+          - plan_w2_smoke_4cpu
+          - plan_w2_4cpu
+          - plan_final100_4cpu
+          - plan_smoke_4cpu
+          - plan_v5_4cpu
+        default: plan_full1000_smoke_4cpu
       ref_commit:
         description: Tag or commit of the untouched HPFN source
         required: true
@@ -44,7 +52,13 @@ jobs:
           bash bench/build.sh ../ref bins/hpfn_orig
           bash bench/build.sh . bins/hpfn_new
       - id: list
-        run: python3 -c 'import json,os; print("files=" + json.dumps([f["id"] for f in json.load(open(os.environ["PLAN"]))["files"]]))' >> "$GITHUB_OUTPUT"
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, os
+          plan = json.load(open(os.environ["PLAN"], encoding="utf-8"))
+          ids, k = [f["id"] for f in plan["files"]], plan.get("files_per_job", 1)
+          print("files=" + json.dumps([",".join(ids[i:i + k]) for i in range(0, len(ids), k)]))
+          EOF
       - uses: actions/upload-artifact@v7
         with:
           name: bins
@@ -58,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        file: ${{ fromJSON(needs.prepare.outputs.files) }}
+        files: ${{ fromJSON(needs.prepare.outputs.files) }}
     env:
       HPFN_KEY: ${{ secrets.HPFN_KEY }}
     steps:
@@ -70,15 +84,29 @@ jobs:
       - run: bash bench/crypt.sh open bench/data.enc data
       - run: |
           pick=(); [ "$CODES" = all ] || pick=(--codes "$CODES")
-          bash bench/run_part.sh "$PLAN" bins data run --files ${{ matrix.file }} "${pick[@]}"
+          bash bench/run_part.sh "$PLAN" bins data run --files ${{ matrix.files }} "${pick[@]}"
       - name: Pack results
         if: always()
-        run: bash bench/crypt.sh pack run runs-${{ matrix.file }}.enc
+        run: |
+          # The layouts are most of the data and no number needs them, so they travel on their own.
+          mkdir layouts
+          find run -name output.json -exec cp --parents -t layouts {} +
+          find run -name output.json -delete
+          bash bench/crypt.sh pack run runs-${{ matrix.files }}.enc
+          bash bench/crypt.sh pack layouts layouts-${{ matrix.files }}.enc
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: runs-${{ matrix.file }}
-          path: runs-${{ matrix.file }}.enc
+          name: runs-${{ matrix.files }}
+          path: runs-${{ matrix.files }}.enc
+          overwrite: true
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: always()
+        continue-on-error: true
+        with:
+          name: layouts-${{ matrix.files }}
+          path: layouts-${{ matrix.files }}.enc
           overwrite: true
           retention-days: 7
 
@@ -86,7 +114,7 @@ jobs:
     needs: bench
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       HPFN_KEY: ${{ secrets.HPFN_KEY }}
     steps:
@@ -104,7 +132,14 @@ jobs:
           [ "$CODES" = all ] || args+=(--codes "$CODES")
           python3 bench/hpfn_lab.py report "${args[@]}" --out report
           cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+          bash bench/crypt.sh pack runs report/runs.enc
+      - name: Conclusion by docs/luat_doc_1000_file.md
+        if: contains(inputs.plan, 'full1000')
+        run: |
+          python3 bench/read_full1000.py runs > report/ket_luan.md
+          cat report/ket_luan.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
         with:
           name: report
           path: report

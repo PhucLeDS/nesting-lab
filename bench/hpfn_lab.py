@@ -437,7 +437,8 @@ def schedule(plan, codes=None, files=None, shard=None):
             continue
         n = len(all_codes)
         steps = [k for k in range(1, n + 1) if math.gcd(k, n) == 1]
-        start, step = i * 5 % n, steps[i % len(steps)]  # vary both the position and the preceding code
+        # Vary both the position and the preceding code. A step of 5 would always start at the first of 5 codes.
+        start, step = i * (5 if n % 5 else 1) % n, steps[i % len(steps)]
         order = [all_codes[(start + k * step) % n] for k in range(n)]
         out += [(f, c) for c in order if not codes or c in codes]
     return out
@@ -743,9 +744,9 @@ def render(plan, r, rows):
           "- **CẢI THIỆN RÕ**: vượt ngưỡng so với mọi bản gốc, không lỗi, và p đã hiệu chỉnh cho việc thử nhiều mã không quá "
           f"{fmt(plan['decision']['alpha'], 2)}.",
           "- **chỉ hơn mốc yếu**: hơn bản gốc yếu nhưng chưa hơn bản gốc mạnh nhất. Chưa được coi là cải thiện.",
-          "- **có dấu hiệu tốt hơn**: vượt ngưỡng nhưng 28 file chưa đủ để loại trừ may rủi.",
+          "- **có dấu hiệu tốt hơn**: vượt ngưỡng nhưng số file này chưa đủ để loại trừ may rủi.",
           "- **không khác rõ**: chênh lệch nằm trong mức nhiễu.",
-          "- Kết luận chỉ áp dụng cho 28 file này và cấu hình máy này.", ""]
+          "- Kết luận chỉ áp dụng cho các file này và cấu hình máy này.", ""]
     return "\n".join(L)
 
 
@@ -910,6 +911,9 @@ def cmd_selftest(a):
         ok(all(rows[f, "A1"]["child_cpus"] in (None, before[:1]) for f in ids), "solver pinned to the CPU list")
         first = [schedule(plan)[i * 9][1] for i in range(4)]
         ok(len(set(first)) == 4, "code order rotates between files")
+        five = schedule(dict(codes=plan["codes"][:5], files=[dict(id=str(i)) for i in range(20)]))
+        ok(all([c for _, c in five[k::5]].count(x["id"]) == 4 for k in range(5) for x in plan["codes"][:5]),
+           "each of 5 codes is as often in every position")
         cmd_status(ns(run=str(run)))
         cmd_report(ns(run=[str(run)], out=None, codes=None))
         rep = read_json(run / "report" / "report.json")
