@@ -223,6 +223,9 @@ impl Config {
             if self.source != Source::Hpfn && self.spare_time != SpareTime::Off {
                 return Err("spare_time needs the hpfn source".into());
             }
+            if self.source != Source::Hpfn && self.period.as_ref().is_some_and(|p| p.from_tile) {
+                return Err("from_tile needs the tiles of the hpfn source".into());
+            }
         }
         if let Some(other) = &self.unsuited {
             if self.source != Source::Period || other.unsuited.is_some() {
@@ -505,6 +508,15 @@ pub struct PeriodStat {
     /// Start and end of the search, from the start of the program.
     pub from_s: f64,
     pub until_s: f64,
+    /// Cells that got shorter, swaps, and those that refilled a hole instead.
+    pub shortened: usize,
+    pub swaps: usize,
+    pub rebuilds: usize,
+    /// Did half of the threads change to the second cell?
+    pub second_cell: bool,
+    /// Percent of the time for the cell.
+    pub cut_sparse_pct: f64,
+    pub rebuild_pct: f64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -819,7 +831,8 @@ impl Run<'_, '_> {
         };
         let seed = self.next_seed();
         let from_s = self.start.elapsed().as_secs_f64();
-        let search = || period::find(&inst, &shapes, &opts, seed, clock);
+        let tile = opts.from_tile.then(|| self.best_tile()).flatten();
+        let search = || period::find(&inst, &shapes, &opts, tile.as_ref(), seed, clock);
         let found = catch_unwind(AssertUnwindSafe(search)).unwrap_or_else(|_| {
             eprintln!("hpfn: the search for a repeating cell panicked");
             None
@@ -836,6 +849,12 @@ impl Run<'_, '_> {
             n: fit,
             from_s,
             until_s: self.start.elapsed().as_secs_f64(),
+            shortened: repeat.work.shortened,
+            swaps: repeat.work.swaps,
+            rebuilds: repeat.work.rebuilds,
+            second_cell: repeat.work.second_cell,
+            cut_sparse_pct: 100. * repeat.work.sparse,
+            rebuild_pct: 100. * repeat.work.rebuild,
         });
         // Keep the shortest strip of every count that may still be of use.
         let first = (self.best.n() + 1).max(fit.saturating_sub(1));
@@ -854,6 +873,14 @@ impl Run<'_, '_> {
             }
         }
         true
+    }
+
+    /// The shortest HPFN tile with one set, if it passes the strict check.
+    fn best_tile(&self) -> Option<Solution> {
+        let inst = &self.search.inst;
+        let tile = self.search.cells.warm_tiling(inst, 1)?;
+        let (n, tile) = checked(inst, tile).ok()?;
+        (n == 1).then_some(tile)
     }
 
     /// Missing length along the axis of the strip.

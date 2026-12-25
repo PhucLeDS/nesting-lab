@@ -6,6 +6,7 @@ Standard library only. Python 3.10+. Windows x64 and Linux x64.
     python hpfn_lab.py selftest
     python hpfn_lab.py check INPUT.json OUTPUT.json
     python hpfn_lab.py init   --run DIR --plan plan_v5.json --train DATA --ref HPFN_ORIG --new HPFN_NEW
+                              [--plain HPFN_NEW_WITHOUT_PGO]
                               (--preflight preflight.json | --cpu-list 0,1,2,3,4,5,6,7)
     python hpfn_lab.py run    --run DIR [--codes H0,CA] [--files 000000,000700] [--shard 1/3]
     python hpfn_lab.py status --run DIR
@@ -368,7 +369,7 @@ def load_plan(path):
     need(len(ids) == len(set(ids)) and all(i.isalnum() for i in ids), "code ids must be unique and alphanumeric")
     need(plan["baseline"] in ids and plan["repeat"] in ids, "baseline or repeat code missing")
     for c in plan["codes"]:
-        need(c["exe"] in ("ref", "new"), f"{c['id']}: exe must be ref or new")
+        need(c["exe"] in ("ref", "new", "plain"), f"{c['id']}: exe must be ref, new or plain")
         need(("args" in c) != ("config" in c), f"{c['id']}: give args or config, not both")
     files = [f["id"] for f in plan["files"]]
     need(files == sorted(set(files)), "file list must be sorted and unique")
@@ -405,7 +406,10 @@ def cmd_init(a):
         inputs[row["id"]] = dict(path=str(p.resolve()), sha256=inst["sha"], set_area_mm2=inst["area"])
     need(not missing, "missing inputs: " + ", ".join(missing))
     exes = {}
-    for name, path in (("ref", a.ref), ("new", a.new)):
+    for name, path in (("ref", a.ref), ("new", a.new), ("plain", a.plain)):
+        if path is None:
+            need(all(c["exe"] != name for c in plan["codes"]), f"the plan needs the {name} executable")
+            continue
         p = Path(path).resolve()
         need(p.is_file(), f"{name} executable not found: {p}")
         exes[name] = dict(path=str(p), sha256=sha_file(p))
@@ -889,7 +893,7 @@ def cmd_selftest(a):
         for i, (c, m) in enumerate(kinds):
             codes.append(dict(id=c, label=m, exe="new", config=dict(mode=m, sets=3 if c == "A2" else 2), sparrow=False,
                               **({"cell": cells[c]} if c in cells else {})))
-        codes.append(dict(id="R1", label="again", exe="ref", args=solve, sparrow=True))
+        codes.append(dict(id="R1", label="again", exe="plain", args=solve, sparrow=True))
         plan = dict(schema=50, baseline="A1", repeat="R1", limits=dict(hard_wall_s=3), common_config={}, codes=codes,
                     resources=dict(threads=1, lane_workers=1), decision=dict(min_sets=4, alpha=0.05),
                     new_args=["experiment", "{input}", "-o", "{output}", "--config", "{config}", "--stats", "{stats}"],
@@ -901,8 +905,16 @@ def cmd_selftest(a):
         before = get_cpus()
         ns = argparse.Namespace
         run = d / "ket qua"
-        cmd_init(ns(run=str(run), plan=str(d / "plan.json"), train=str(train), ref=str(d / "mock.py"), new=str(d / "mock.py"),
-                    preflight=None, cpu_list=str(before[0])))
+        init = dict(run=str(run), plan=str(d / "plan.json"), train=str(train), ref=str(d / "mock.py"), new=str(d / "mock.py"),
+                    preflight=None, cpu_list=str(before[0]))
+        try:
+            cmd_init(ns(**init, plain=None))
+            missed = False
+        except LabError:
+            missed = True
+        ok(missed and not run.exists(), "a missing third program is noticed")
+        (d / "mock_plain.py").write_text(MOCK + "# another build\n")
+        cmd_init(ns(**init, plain=str(d / "mock_plain.py")))
         cmd_run(ns(run=str(run), codes=None, files=None, shard="1/2"))
         ok(len(load_rows([run])) == 18, "shard 1/2 runs half of the files")
         cmd_run(ns(run=str(run), codes=None, files=None, shard=None))
@@ -910,6 +922,8 @@ def cmd_selftest(a):
         ok(len(rows) == 36, "resume finishes the rest")
         want = dict(A1="ok", A2="ok", B1="invalid", B2="crash", C1="no_output", C2="invalid", D1="empty", D2="timeout", R1="ok")
         ok(all(rows[f, c]["status"] == s for f in ids for c, s in want.items()), "failure classes")
+        ok(rows[ids[0], "R1"]["exe_sha256"] == sha_file(d / "mock_plain.py") != rows[ids[0], "A1"]["exe_sha256"],
+           "each code runs its own program")
         ok(all(rows[f, "A2"]["n"] == 3 and rows[f, "B1"]["n"] == 0 for f in ids), "set counts")
         ok(all(rows[f, "A1"]["child_cpus"] in (None, before[:1]) for f in ids), "solver pinned to the CPU list")
         first = [schedule(plan)[i * 9][1] for i in range(4)]
@@ -955,6 +969,7 @@ def main():
     s = sub.add_parser("init")
     for x in ("--run", "--plan", "--train", "--ref", "--new"):
         s.add_argument(x, required=True)
+    s.add_argument("--plain", help="the new program built without a profile, for codes with that exe")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--preflight")
     g.add_argument("--cpu-list")

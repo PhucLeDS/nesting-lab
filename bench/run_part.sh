@@ -8,7 +8,9 @@ grep -m1 -o avx2 /proc/cpuinfo || { echo "this CPU has no AVX2"; exit 1; }
 grep -m1 'model name' /proc/cpuinfo
 threads=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["resources"]["threads"])' "$plan")
 cpus=$(python3 -c 'import os,sys; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:int(sys.argv[1])])))' "$threads")
-chmod +x "$bins/hpfn_orig" "$bins/hpfn_new"
+chmod +x "$bins"/hpfn_*
+# The new program without a profile, for plans with a code that needs it.
+plain=(); [ ! -f "$bins/hpfn_plain" ] || plain=(--plain "$bins/hpfn_plain")
 [ -d "$run" ] || python3 "$here/hpfn_lab.py" init --run "$run" --plan "$plan" --train "$data" \
-  --ref "$bins/hpfn_orig" --new "$bins/hpfn_new" --cpu-list "$cpus"
+  --ref "$bins/hpfn_orig" --new "$bins/hpfn_new" "${plain[@]}" --cpu-list "$cpus"
 python3 -u "$here/hpfn_lab.py" run --run "$run" "$@"

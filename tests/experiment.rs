@@ -25,6 +25,8 @@ const PLAN_W2: &str = include_str!("../bench/plan_w2_4cpu.json");
 const PLAN_DOT3: &str = include_str!("../bench/plan_dot3_4cpu.json");
 const PLAN_DOT4: &str = include_str!("../bench/plan_dot4_4cpu.json");
 const PLAN_DELA4: &str = include_str!("../bench/plan_dela4_4cpu.json");
+const PLAN_LOC5A: &str = include_str!("../bench/plan_loc5a_4cpu.json");
+const PLAN_LOC5B: &str = include_str!("../bench/plan_loc5b_4cpu.json");
 /// HR, HE, PE and KT as commit 0e8fe3f read them, before the fourth study.
 const CONFIGS_DOT3: &str = include_str!("configs_dot3.txt");
 const SPARROW_EXIT: i32 = 70;
@@ -312,22 +314,29 @@ fn code_of(plan: &str, code: &str) -> Value {
     all.into_iter().find(|(id, _)| id == code).unwrap().1
 }
 
-/// The keys of the fourth study are off by default, so old codes stay the same.
+/// The keys of later studies are off by default, so old codes stay the same.
 #[test]
-fn the_fourth_study_changes_no_old_code() {
-    let off = [", starts: 1, share_from: 0.4", ", unsuited: None"];
+fn later_studies_change_no_old_code() {
+    let off = [
+        ", starts: 1, share_from: 0.4",
+        ", unsuited: None",
+        ", cut_both: false, cut_sparse: 0.0, rebuild: 0.0, big_first: 0.0",
+        ", second_cell: false, from_tile: false",
+    ];
     let text = |plan: &str, code: &str| {
         let text = format!("{:?}", parse(&code_of(plan, code)).unwrap());
         off.iter().fold(text, |text, key| text.replace(key, ""))
     };
     let before: Vec<_> = CONFIGS_DOT3.lines().collect();
-    for (code, before) in ["HR", "HE", "PE", "KT"].iter().zip(&before) {
+    for (code, before) in ["HR", "HE", "PE", "KT", "GT"].iter().zip(&before) {
         assert!(before.contains(&format!("code: \"{code}\"")));
         assert_eq!(text(PLAN_DOT3, code), *before, "{code}");
     }
     assert_eq!(text(PLAN_DOT4, "KT"), before[3]);
     assert_eq!(text(PLAN_DELA4, "KT"), before[3]);
     assert_eq!(text(PLAN_DELA4, "PE"), before[2]);
+    assert_eq!(text(PLAN_LOC5A, "KT"), before[3]);
+    assert_eq!(text(PLAN_LOC5A, "GT"), before[4]);
 }
 
 #[test]
@@ -381,6 +390,75 @@ fn codes_of_the_fourth_study_differ_only_in_their_keys() {
     bad(PLAN_DELA4, "KE", &|c| c["source"] = json!("hpfn"));
     bad(PLAN_DELA4, "KE", &|c| c["unsuited"] = ke.clone());
     bad(PLAN_DELA4, "KE", &|c| c["unsuited"]["stop_s"] = json!(109));
+}
+
+#[test]
+fn codes_of_the_fifth_study_differ_only_in_their_keys() {
+    let kt = code_of(PLAN_LOC5A, "KT");
+    let mut codes = Vec::new();
+    for (id, cfg) in configs_of(PLAN_LOC5A) {
+        let tile_first = id.starts_with('G');
+        let mut want = match tile_first {
+            true => code_of(PLAN_DOT3, "GT"),
+            false => kt.clone(),
+        };
+        want["code"] = json!(id);
+        let period = &mut want["period"];
+        for key in id[1..].chars().filter(|_| !tile_first && id != "KT") {
+            let (name, value) = match key {
+                'D' => ("cut_both", json!(true)),
+                'T' => ("cut_sparse", json!(0.7)),
+                'L' => ("rebuild", json!(0.7)),
+                'N' => ("big_first", json!(0.25)),
+                _ => ("second_cell", json!(true)),
+            };
+            period[name] = value;
+        }
+        if id == "GV" {
+            period["from_tile"] = json!(true);
+        }
+        assert_eq!(cfg, want, "{id}");
+        parse(&cfg).unwrap();
+        codes.push(id);
+    }
+    let all = "KT KNH KLH KLN KTH KTN KTL KTLNH KDH KDN KDL KDLNH KDT KDTNH KDTLH KDTLN GT GV";
+    assert_eq!(codes, all.split(' ').collect::<Vec<_>>());
+
+    // KT0 is KT with the other program. The second plan has another seed.
+    let mut plans = [PLAN_LOC5A, PLAN_LOC5B].map(|p| serde_json::from_str::<Value>(p).unwrap());
+    let codes = plans[0]["codes"].as_array().unwrap();
+    let kt0 = codes.iter().find(|c| c["id"] == "KT0").unwrap();
+    assert_eq!(
+        (&kt0["exe"], &kt0["config"]),
+        (&json!("plain"), &codes[0]["config"])
+    );
+    assert_eq!(plans[0]["common_config"]["seed"], json!(42));
+    assert_eq!(plans[1]["common_config"]["seed"], json!(43));
+    plans[1]["common_config"]["seed"] = json!(42);
+    assert_eq!(plans[0], plans[1]);
+
+    let mut cfg = kt;
+    cfg["period"]["from_tile"] = json!(true);
+    assert!(parse(&cfg).is_err(), "a tile for a run without tiles");
+}
+
+/// GV searches its cell from a tile of the plain solver, GT from random places.
+#[test]
+fn a_cell_from_a_tile_ends_in_a_checked_layout() {
+    let inst = parse_instance(
+        r#"{"L":3000,"W":400,"pieces":[
+            {"id":"a","quantity":2,"vertices":[[0,0],[190,0],[0,250]]},
+            {"id":"b","quantity":1,"vertices":[[0,0],[120,0],[120,60],[60,60],[60,180],[0,180]]}]}"#,
+    )
+    .unwrap();
+    for code in ["GT", "GV"] {
+        // Shorter runs leave no spare time for a cell.
+        let cfg = parse(&quick(code_of(PLAN_LOC5A, code), 32.)).unwrap();
+        let (sol, stats) = solve(&inst, &cfg, Instant::now()).unwrap();
+        assert_eq!(strict(&inst, &sol), (stats.n, 0));
+        assert!(!stats.period.is_empty(), "{code}");
+        assert!(stats.period.iter().all(|p| p.shortened > 0), "{code}");
+    }
 }
 
 /// KE searches a cell where the pieces suit one, and else starts as PE does.

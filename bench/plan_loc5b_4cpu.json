@@ -1,0 +1,1205 @@
+{
+ "schema": 50,
+ "protocol": "hpfn-dot5-loc",
+ "baseline": "KT",
+ "repeat": "KT",
+ "limits": {
+  "hard_wall_s": 120
+ },
+ "resources": {
+  "threads": 4,
+  "lane_workers": 1
+ },
+ "decision": {
+  "min_sets": 4,
+  "alpha": 0.05
+ },
+ "new_args": [
+  "experiment",
+  "{input}",
+  "-o",
+  "{output}",
+  "--config",
+  "{config}",
+  "--stats",
+  "{stats}"
+ ],
+ "validate_args": [
+  "validate",
+  "{input}",
+  "{output}",
+  "--mode",
+  "{mode}",
+  "--json"
+ ],
+ "factors": {
+  "source": [
+   "H",
+   "C",
+   "M"
+  ],
+  "finish": [
+   "Q",
+   "A",
+   "S",
+   "X"
+  ]
+ },
+ "names": {
+  "H": "nguồn HPFN",
+  "C": "nguồn CAD",
+  "M": "trộn hai nguồn",
+  "Q": "chỉ squeeze",
+  "A": "squeeze + luyện kim",
+  "S": "squeeze + Sparrow cả tấm",
+  "X": "cả ba"
+ },
+ "questions": [
+  {
+   "ask": "PGO?",
+   "from": "KT0",
+   "to": "KT"
+  },
+  {
+   "ask": "Khối đầu tiên từ viên?",
+   "from": "GT",
+   "to": "GV"
+  },
+  {
+   "ask": "Có viên trước khối?",
+   "from": "KT",
+   "to": "GT"
+  }
+ ],
+ "common_config": {
+  "threads": 4,
+  "lane_workers": 1,
+  "deadline_s": 110,
+  "stop_s": 108.5,
+  "repair_until_s": 100,
+  "seed": 43,
+  "hpfn": {
+   "strategy": "ab",
+   "cell_budget_s": 35,
+   "cell_seeds": 1,
+   "max_k": 4,
+   "tile_unit": "auto",
+   "cell_angles": "continuous",
+   "stall_s": 0,
+   "double": 2,
+   "double_s": 10,
+   "pitch": true,
+   "warm": "stack",
+   "shrink": false,
+   "reach_s": 0,
+   "tail_s": 0,
+   "race_s": 0,
+   "squeeze_s": 30,
+   "squeeze_max": 0.02
+  },
+  "finish_rules": {
+   "squeeze_first_s": 10,
+   "repair_max_ratio_hpfn": 0.04,
+   "repair_min_s": 28,
+   "repair_share": 0.6,
+   "anneal_threads": 4,
+   "sparrow_lanes": 4,
+   "mixed_anneal_threads": 2,
+   "mixed_sparrow_lanes": 2
+  },
+  "cad_builders": [
+   "band",
+   "left"
+  ],
+  "cad_alternate": true,
+  "cad": {
+   "build_until_s": 35,
+   "build_until_squeeze_only_s": 78,
+   "build_until_no_finish_s": 100,
+   "rebuild_max_s": 12,
+   "rebuild_share": 0.3,
+   "sdf_mm": 1.6,
+   "sdf_margin_mm": 8,
+   "sample_mm": 4,
+   "poles": 12,
+   "pattern_s_per_type": 1.2,
+   "pattern_gap_mm": 1.2,
+   "small_piece_mm2": 4500,
+   "zone_backtrack_mm": 700,
+   "y_jitter_mm": [
+    0,
+    2,
+    -2,
+    5,
+    -5,
+    9,
+    -9
+   ],
+   "grid_mm": 1,
+   "stamp_gap_mm": 1.51,
+   "exact_gap_mm": 1.002,
+   "accept_T_mm": [
+    25,
+    1.25
+   ],
+   "m_start_ratio": 0.78,
+   "m_up_if_len_le_mm": 6130,
+   "cap_mm": 9000
+  },
+  "anneal": {
+   "gap_mm": 1.12,
+   "gap_step_mm": 0.08,
+   "T0_mm": [
+    0.05,
+    0.12,
+    0.25,
+    0.5
+   ],
+   "T1_mm": 0.02
+  },
+  "spare_time": "off",
+  "cell_tuning": "default",
+  "cad_axes": [
+   "x"
+  ],
+  "spare": {
+   "cad_build_s": 16,
+   "build_threads": 4
+  },
+  "tempering": {
+   "replicas_per_thread": 4,
+   "T_mm": [
+    0.02,
+    0.05,
+    0.13,
+    0.4
+   ],
+   "sweep_moves_per_piece": 8
+  },
+  "relax": {
+   "neighbour_slack_mm": 12,
+   "max_push_mm": 20,
+   "inertia": 0.35,
+   "first_iters": 4000,
+   "kick_iters": 400,
+   "kick_pieces": [
+    1,
+    3
+   ],
+   "accept_rel": 0.01,
+   "share": [
+    0.3,
+    0.35,
+    0.35
+   ],
+   "relax_part": 0.45,
+   "anneal_T_mm": [
+    0.06,
+    0.02
+   ],
+   "gap_mm": 1.12
+  },
+  "cell_tuned": {
+   "iter_no_imprv_limit": 100,
+   "strike_limit": 2,
+   "n_container_samples": 80,
+   "n_focussed_samples": 40,
+   "narrow_concavity_cutoff": [
+    0.01,
+    0.01
+   ],
+   "eps": 0.005,
+   "snd_t0": 0.005
+  },
+  "rows": {
+   "fill": "long_edge",
+   "gap_fill": "grid",
+   "grid_mm": 1,
+   "types_per_row": 2,
+   "reflow_sets": 3
+  },
+  "portfolio": {
+   "relax_anneal": 2,
+   "anneal": 1,
+   "tempering": 1
+  }
+ },
+ "codes": [
+  {
+   "id": "KT",
+   "label": "chỉ khối tuần hoàn, từ đầu tới cuối",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   },
+   "role": "baseline"
+  },
+  {
+   "id": "KNH",
+   "label": "KT + mảnh lớn trước, khối thứ hai",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "big_first": 0.25,
+     "second_cell": true
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KLH",
+   "label": "KT + xếp lại quanh lỗ, khối thứ hai",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "rebuild": 0.7,
+     "second_cell": true
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KLN",
+   "label": "KT + xếp lại quanh lỗ, mảnh lớn trước",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "rebuild": 0.7,
+     "big_first": 0.25
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KTH",
+   "label": "KT + cắt ở cột trống, khối thứ hai",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_sparse": 0.7,
+     "second_cell": true
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KTN",
+   "label": "KT + cắt ở cột trống, mảnh lớn trước",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_sparse": 0.7,
+     "big_first": 0.25
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KTL",
+   "label": "KT + cắt ở cột trống, xếp lại quanh lỗ",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_sparse": 0.7,
+     "rebuild": 0.7
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KTLNH",
+   "label": "KT + cắt ở cột trống, xếp lại quanh lỗ, mảnh lớn trước, khối thứ hai",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_sparse": 0.7,
+     "rebuild": 0.7,
+     "big_first": 0.25,
+     "second_cell": true
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KDH",
+   "label": "KT + cắt hai bên, khối thứ hai",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_both": true,
+     "second_cell": true
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KDN",
+   "label": "KT + cắt hai bên, mảnh lớn trước",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_both": true,
+     "big_first": 0.25
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KDL",
+   "label": "KT + cắt hai bên, xếp lại quanh lỗ",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_both": true,
+     "rebuild": 0.7
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KDLNH",
+   "label": "KT + cắt hai bên, xếp lại quanh lỗ, mảnh lớn trước, khối thứ hai",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_both": true,
+     "rebuild": 0.7,
+     "big_first": 0.25,
+     "second_cell": true
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KDT",
+   "label": "KT + cắt hai bên, cắt ở cột trống",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_both": true,
+     "cut_sparse": 0.7
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KDTNH",
+   "label": "KT + cắt hai bên, cắt ở cột trống, mảnh lớn trước, khối thứ hai",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_both": true,
+     "cut_sparse": 0.7,
+     "big_first": 0.25,
+     "second_cell": true
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KDTLH",
+   "label": "KT + cắt hai bên, cắt ở cột trống, xếp lại quanh lỗ, khối thứ hai",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_both": true,
+     "cut_sparse": 0.7,
+     "rebuild": 0.7,
+     "second_cell": true
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KDTLN",
+   "label": "KT + cắt hai bên, cắt ở cột trống, xếp lại quanh lỗ, mảnh lớn trước",
+   "exe": "new",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "cut_both": true,
+     "cut_sparse": 0.7,
+     "rebuild": 0.7,
+     "big_first": 0.25
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "KT0",
+   "label": "KT, bản biên dịch không PGO",
+   "exe": "plain",
+   "sparrow": false,
+   "config": {
+    "source": "period",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "period": {
+     "threads": 4,
+     "cell_s": 82,
+     "run_s": 82,
+     "cap_s": 18,
+     "keep_s": 6,
+     "gap_mm": 1.01
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "continuous",
+     "stall_s": 0,
+     "double": 2,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "GT",
+   "label": "viên góc canh 35 giây, bỏ nhân đôi, rồi khối tuần hoàn trong giờ thừa",
+   "exe": "new",
+   "sparrow": true,
+   "config": {
+    "source": "hpfn",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "spare_time": "period",
+    "period": {
+     "threads": 4,
+     "cell_s": 50,
+     "run_s": 50,
+     "cap_s": 14,
+     "keep_s": 6,
+     "gap_mm": 1.01
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "aligned",
+     "stall_s": 0,
+     "double": 0,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  },
+  {
+   "id": "GV",
+   "label": "viên góc canh 35 giây, bỏ nhân đôi, rồi khối tuần hoàn trong giờ thừa, khối đầu tiên từ viên 1 bộ",
+   "exe": "new",
+   "sparrow": true,
+   "config": {
+    "source": "hpfn",
+    "finish": [
+     "squeeze"
+    ],
+    "forbid_sparrow": false,
+    "cell_tuning": "tuned_eps",
+    "threads": 5,
+    "final_nudge": true,
+    "spare_time": "period",
+    "period": {
+     "threads": 4,
+     "cell_s": 50,
+     "run_s": 50,
+     "cap_s": 14,
+     "keep_s": 6,
+     "gap_mm": 1.01,
+     "from_tile": true
+    },
+    "hpfn": {
+     "strategy": "ab",
+     "cell_budget_s": 35,
+     "cell_seeds": 1,
+     "max_k": 4,
+     "tile_unit": "auto",
+     "cell_angles": "aligned",
+     "stall_s": 0,
+     "double": 0,
+     "double_s": 10,
+     "pitch": true,
+     "warm": "stack",
+     "shrink": false,
+     "reach_s": 0,
+     "tail_s": 0,
+     "race_s": 0,
+     "squeeze_s": 30,
+     "squeeze_max": 0.02
+    }
+   }
+  }
+ ],
+ "files": [
+  {
+   "id": "000000",
+   "set_area_mm2": 250928.3108685
+  },
+  {
+   "id": "000023",
+   "set_area_mm2": 313992.614937
+  },
+  {
+   "id": "000029",
+   "set_area_mm2": 678146.1302035
+  },
+  {
+   "id": "000033",
+   "set_area_mm2": 936204.80851
+  },
+  {
+   "id": "000050",
+   "set_area_mm2": 382176.658557
+  },
+  {
+   "id": "000055",
+   "set_area_mm2": 477603.039231
+  },
+  {
+   "id": "000058",
+   "set_area_mm2": 418578.348129
+  },
+  {
+   "id": "000079",
+   "set_area_mm2": 534682.254066
+  },
+  {
+   "id": "000100",
+   "set_area_mm2": 427957.3733485
+  },
+  {
+   "id": "000150",
+   "set_area_mm2": 833108.169254
+  },
+  {
+   "id": "000200",
+   "set_area_mm2": 360028.9434435
+  },
+  {
+   "id": "000238",
+   "set_area_mm2": 775024.9289075
+  },
+  {
+   "id": "000250",
+   "set_area_mm2": 214245.0988725
+  },
+  {
+   "id": "000300",
+   "set_area_mm2": 411230.9177765
+  },
+  {
+   "id": "000350",
+   "set_area_mm2": 745910.061802
+  },
+  {
+   "id": "000400",
+   "set_area_mm2": 243795.4494275
+  },
+  {
+   "id": "000450",
+   "set_area_mm2": 247488.8140995
+  },
+  {
+   "id": "000500",
+   "set_area_mm2": 699947.0912685
+  },
+  {
+   "id": "000550",
+   "set_area_mm2": 720769.3520985
+  },
+  {
+   "id": "000600",
+   "set_area_mm2": 242585.208443
+  },
+  {
+   "id": "000650",
+   "set_area_mm2": 476957.121277
+  },
+  {
+   "id": "000700",
+   "set_area_mm2": 257306.3867765
+  },
+  {
+   "id": "000750",
+   "set_area_mm2": 817350.7356695
+  },
+  {
+   "id": "000800",
+   "set_area_mm2": 511889.2211555
+  },
+  {
+   "id": "000850",
+   "set_area_mm2": 535728.10118
+  },
+  {
+   "id": "000870",
+   "set_area_mm2": 230275.096652
+  },
+  {
+   "id": "000900",
+   "set_area_mm2": 439672.0605685
+  },
+  {
+   "id": "000950",
+   "set_area_mm2": 312923.5797035
+  }
+ ],
+ "debug": true
+}

@@ -8,6 +8,8 @@ on:
         description: Smoke test first, then the full study
         type: choice
         options:
+          - plan_loc5a_4cpu
+          - plan_loc5b_4cpu
           - plan_dot4_4cpu
           - plan_dela4_4cpu
           - plan_dot3_4cpu
@@ -41,7 +43,7 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     outputs:
       files: ${{ steps.list.outputs.files }}
       ref_sha: ${{ steps.build.outputs.ref_sha }}
@@ -50,7 +52,13 @@ jobs:
         with:
           fetch-depth: 0
       - run: python3 bench/hpfn_lab.py selftest | tail -1
-      - name: Build both binaries
+      # Outside of the folders that become artifacts, and only this step sees the key.
+      - name: Open the inputs for the profile
+        env:
+          HPFN_KEY: ${{ secrets.HPFN_KEY }}
+        run: bash bench/crypt.sh open bench/data.enc "$RUNNER_TEMP/data"
+      # hpfn_new is built with a profile of code KT, hpfn_plain from the same source without one.
+      - name: Build the binaries
         id: build
         env:
           REF: ${{ inputs.ref_commit }}
@@ -58,7 +66,10 @@ jobs:
           git worktree add ../ref "$REF"
           echo "ref_sha=$(git -C ../ref rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           bash bench/build.sh ../ref bins/hpfn_orig
-          bash bench/build.sh . bins/hpfn_new
+          bash bench/build.sh . bins/hpfn_plain
+          bash bench/build.sh . bins/hpfn_new "$RUNNER_TEMP/data"
+          rm -rf "$RUNNER_TEMP/data"
+          ! cmp -s bins/hpfn_plain bins/hpfn_new || { echo "the profile changed nothing"; exit 1; }
       - id: list
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'

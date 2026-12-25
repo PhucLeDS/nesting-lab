@@ -11,7 +11,7 @@ use super::{
     shape::{self, Outline, Pose, Shape},
 };
 use crate::{
-    Instance,
+    Instance, Placement, Solution,
     geom::{self, Point},
 };
 use serde::Deserialize;
@@ -19,7 +19,7 @@ use std::{
     f64::consts::{FRAC_PI_2, PI, TAU},
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -56,6 +56,27 @@ const EXPLORE: f64 = 0.8;
 const ALONE: f64 = 0.4;
 /// Share of `cell_s` that each of the short searches before the long one gets.
 const START_SHARE: f64 = 0.1;
+/// Columns of one period in which the empty cloth is measured, and how many of
+/// the emptiest ones a cut may take.
+const COLUMNS: usize = 48;
+const EMPTIEST: usize = 5;
+/// Grid for the holes of a cell, how many of the largest may be refilled, and
+/// how many of the closest pieces are taken out for that.
+const HOLE_GRID_MM: f64 = 10.;
+const HOLES: usize = 3;
+const TAKEN: [usize; 2] = [3, 6];
+/// Pieces below this share of the largest area are small. Without them a cell
+/// gets no shorter than the whole set would be at this density.
+const SMALL: f64 = 0.1;
+const DENSE: f64 = 0.9;
+/// More room for a cell that did not get clean: from a random start, and from
+/// one that is almost there.
+const GROW: [f64; 2] = [1.05, 1.01];
+/// Between a tile and its half-turned copy, as between the tiles of a strip.
+const TILE_GAP_MM: f64 = 1.01;
+/// Share of a run without a shorter common cell before half of the threads
+/// change to the second one.
+const WAIT: f64 = 0.1;
 /// What begins this close to the cut gets loose: in the many short searches for
 /// an end, and in the last long one.
 const REACH_MM: [f64; 2] = [200., 350.];
@@ -87,6 +108,28 @@ pub struct PeriodOptions {
     /// Share of the time for the cells before the threads share their best one.
     #[serde(default = "alone")]
     pub share_from: f64,
+    // Keys of the fifth study. They act on the search for the cell only.
+    /// Cut the cell at two places that lie half-turned to each other, so that a
+    /// piece and its copy move alike.
+    #[serde(default)]
+    pub cut_both: bool,
+    /// Share of the cuts that go through one of the emptiest columns.
+    #[serde(default)]
+    pub cut_sparse: f64,
+    /// Share of the swaps that refill the surroundings of a large hole instead.
+    #[serde(default)]
+    pub rebuild: f64,
+    /// Share of the time for a cell without the small pieces.
+    #[serde(default)]
+    pub big_first: f64,
+    /// Let half of the threads try the second best cell once the best one gets
+    /// no shorter.
+    #[serde(default)]
+    pub second_cell: bool,
+    /// Half of the threads start from the best tile with one set of the plain
+    /// solver.
+    #[serde(default)]
+    pub from_tile: bool,
 }
 
 fn one_start() -> usize {
@@ -108,6 +151,12 @@ impl Default for PeriodOptions {
             gap_mm: 1.01,
             starts: one_start(),
             share_from: alone(),
+            cut_both: false,
+            cut_sparse: 0.,
+            rebuild: 0.,
+            big_first: 0.,
+            second_cell: false,
+            from_tile: false,
         }
     }
 }
@@ -126,6 +175,8 @@ impl PeriodOptions {
                 || self.run_s >= self.cell_s && self.starts as f64 * START_SHARE <= 0.5)
             && self.share_from > 0.
             && self.share_from <= 1.
+            && [self.cut_sparse, self.rebuild].iter().all(|v| (0. ..=1.).contains(v))
+            && (0. ..=0.5).contains(&self.big_first)
     }
 
     /// When short search `i` ends.
@@ -201,6 +252,20 @@ impl Field {
         let k = j as usize * self.nx + i as usize;
         let (low, high) = (&self.v[k..k + 2], &self.v[k + self.nx..k + self.nx + 2]);
         (low[0] * (1. - u) + low[1] * u) * (1. - v) + (high[0] * (1. - u) + high[1] * u) * v
+    }
+
+    /// Distance from a point to the piece, below zero inside. From the real edges
+    /// where the grid ends.
+    fn distance(&self, shape: &Shape, [x, y]: Point) -> f64 {
+        let on = |v: f64, d: usize| (v as f32 - self.lo[d]) * self.inv;
+        let (u, v) = (on(x, 0), on(y, 1));
+        if u >= 0. && u <= self.hi[0] && v >= 0. && v <= self.hi[1] {
+            return f64::from(self.at(u, v));
+        }
+        match shape.disk {
+            Some(r) => x.hypot(y) - r,
+            None => geom::circle_polygon_distance([x, y], 0., &shape.verts),
+        }
     }
 
     /// Circles inside the outline, deepest first, until they cover most of it.
@@ -527,6 +592,38 @@ struct Pack<'a> {
     rng: Rng,
     /// Least overlap that the last separation reached, and its poses.
     best: (f64, Vec<Pose>),
+    opts: &'a PeriodOptions,
+    /// No shorter than this, and the growth after a start that did not get clean.
+    floor: f64,
+    grow: f64,
+    work: Work,
+}
+
+/// What the search for a cell did, over all threads.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Work {
+    /// Clean cells that were shorter than the one before.
+    pub shortened: usize,
+    pub swaps: usize,
+    /// Swaps that refilled a hole instead.
+    pub rebuilds: usize,
+    /// Did half of the threads change to the second cell?
+    pub second_cell: bool,
+    /// Share of the time for the cells that went into finding empty columns and
+    /// into rebuilding.
+    pub sparse: f64,
+    pub rebuild: f64,
+}
+
+impl Work {
+    fn add(&mut self, other: &Self) {
+        self.shortened += other.shortened;
+        self.swaps += other.swaps;
+        self.rebuilds += other.rebuilds;
+        self.second_cell |= other.second_cell;
+        self.sparse += other.sparse;
+        self.rebuild += other.rebuild;
+    }
 }
 
 fn moved(p: &Pose, dx: f64, dy: f64) -> Pose {
@@ -600,6 +697,10 @@ impl<'a> Pack<'a> {
             big,
             rng: Rng::new(seed),
             best: (f64::INFINITY, Vec::new()),
+            opts: search.opts,
+            floor: 0.,
+            grow: GROW[0],
+            work: Work::default(),
             kind,
             pose,
         };
@@ -842,14 +943,28 @@ impl<'a> Pack<'a> {
         if old <= 0. {
             return false;
         }
+        let found = self.seek(i, Some(self.bounds[i]), Some(old));
+        let Some((_, p)) = found.filter(|x| x.0 < old) else {
+            return false;
+        };
+        self.pose[i] = p;
+        self.settle(i);
+        self.measure(i);
+        true
+    }
+
+    /// The best place found for piece `i`: near a box, anywhere, and where it
+    /// stands if that place costs `old`.
+    fn seek(&mut self, i: usize, here: Option<Box4>, old: Option<f64>) -> Option<(f64, Pose)> {
         let side = self.form(i).side;
         let mut kept = Kept {
             found: Vec::with_capacity(KEEP + 1),
             near: 0.05 * side,
             period: self.cell.then_some(self.length),
         };
-        kept.add(old, self.pose[i]);
-        let here = Some(self.bounds[i]);
+        if let Some(old) = old {
+            kept.add(old, self.pose[i]);
+        }
         for near in std::iter::repeat_n(here, NEAR).chain(std::iter::repeat_n(None, ANYWHERE)) {
             if let Some(p) = self.sample(i, near) {
                 let v = self.cost(i, &p, kept.limit());
@@ -860,7 +975,7 @@ impl<'a> Pack<'a> {
             let v = self.descend(i, &mut p, v, [0.25 * side, 0.02 * side], [0.0873, 0.01745]);
             kept.add(v, p);
         }
-        let (v, mut p) = kept.found[0];
+        let &(v, mut p) = kept.found.first()?;
         let v = self.descend(
             i,
             &mut p,
@@ -868,13 +983,27 @@ impl<'a> Pack<'a> {
             [0.005 * side, 0.001 * side],
             [0.00873, 0.000873],
         );
-        if v >= old {
-            return false;
+        Some((v, p))
+    }
+
+    /// Put pieces down where they overlap least, the largest first. Each one sees
+    /// the pieces that already stand, and none that still waits. The weights are
+    /// of no use after that until the next separation sets them.
+    fn put_down(&mut self, mut waiting: Vec<usize>, near: bool) {
+        let n = self.kind.len();
+        let area = |i: usize| self.shapes[self.kind[i]].area;
+        waiting.sort_by(|&a, &b| area(b).total_cmp(&area(a)));
+        for (k, &i) in waiting.iter().enumerate() {
+            self.out_weight[i] = 1.;
+            self.weight[i * n..][..n].fill(1.);
+            for &j in &waiting[k + 1..] {
+                self.weight[i * n + j] = 0.;
+            }
+            if let Some((_, p)) = self.seek(i, near.then_some(self.bounds[i]), None) {
+                self.pose[i] = p;
+                self.settle(i);
+            }
         }
-        self.pose[i] = p;
-        self.settle(i);
-        self.measure(i);
-        true
     }
 
     fn reweigh(&mut self) {
@@ -906,7 +1035,7 @@ impl<'a> Pack<'a> {
         patience: usize,
         strikes: usize,
         clock: &Clock,
-        team: Option<&Team>,
+        team: Option<&Member>,
     ) -> bool {
         self.weight.fill(1.);
         self.out_weight.fill(1.);
@@ -967,7 +1096,7 @@ impl<'a> Pack<'a> {
         patience: usize,
         strikes: usize,
         clock: &Clock,
-        team: Option<&Team>,
+        team: Option<&Member>,
     ) -> bool {
         self.extra.fill(0.);
         for _ in 0..REPAIRS {
@@ -1043,8 +1172,103 @@ impl<'a> Pack<'a> {
         !self.cell && (self.free..self.kind.len()).any(|i| left(i) < 0.)
     }
 
-    /// Two different large pieces trade places.
+    /// Distance from a point to piece `j` or the closest of its repeats, at most
+    /// `most`. Not above zero inside.
+    fn distance(&self, [x, y]: Point, j: usize, most: f64) -> f64 {
+        let (form, shape) = (self.form(j), &self.shapes[self.kind[j]]);
+        let (p, b) = (&self.pose[j], &self.bounds[j]);
+        let mut least = most;
+        for (p, b) in [(p, b), (&self.twin[j].0, &self.twin[j].1)] {
+            let up = (b[2] - y).max(y - b[3]).max(0.);
+            let first = ((x - b[1]) / self.length).floor() as i64;
+            let last = ((x - b[0]) / self.length).ceil() as i64;
+            for x in (first..=last).map(|k| x - k as f64 * self.length) {
+                if (b[0] - x).max(x - b[1]).max(0.).hypot(up) < least {
+                    let at = geom::rotate([x - p.x, y - p.y], (-p.rot.0, p.rot.1));
+                    least = least.min(form.field.distance(shape, at));
+                }
+            }
+        }
+        least
+    }
+
+    /// The largest empty circles of the cell that do not overlap: center, radius.
+    /// A circle and its half-turned copy count as one.
+    fn holes(&self) -> Vec<(Point, f64)> {
+        let steps = |length: f64| (length / HOLE_GRID_MM) as usize;
+        let mut open = Vec::new();
+        // The piece over the last point comes first: it mostly covers the next one.
+        let mut order: Vec<_> = (0..self.kind.len()).collect();
+        for i in 0..=steps(0.5 * self.length) {
+            for j in 1..=steps(self.height) {
+                let at = [i, j].map(|k| k as f64 * HOLE_GRID_MM);
+                let mut r = at[1].min(self.height - at[1]);
+                for k in 0..order.len() {
+                    r = self.distance(at, order[k], r);
+                    if r <= 0. {
+                        order.swap(0, k);
+                        break;
+                    }
+                }
+                if r > 0. {
+                    open.push((at, r));
+                }
+            }
+        }
+        open.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let wrap = |d: f64| d - (d / self.length).round() * self.length;
+        let mut holes: Vec<(Point, f64)> = Vec::new();
+        for (at, r) in open {
+            let apart = |&([x, y], s): &(Point, f64)| {
+                let copies = [[x, y], [-x, self.height - y]];
+                copies
+                    .iter()
+                    .all(|c| wrap(at[0] - c[0]).hypot(at[1] - c[1]) >= r + s)
+            };
+            if holes.iter().all(apart) {
+                holes.push((at, r));
+                if holes.len() == HOLES {
+                    break;
+                }
+            }
+        }
+        holes
+    }
+
+    /// Take out the pieces around a large hole and put them down again, the
+    /// largest first. All others stay. False if there is no hole.
+    fn rebuild(&mut self) -> bool {
+        (0..self.kind.len()).for_each(|i| self.settle(i));
+        let holes = self.holes();
+        if holes.is_empty() {
+            return false;
+        }
+        let hole = holes[self.rng.below(holes.len())].0;
+        let count = TAKEN[0] + self.rng.below(TAKEN[1] - TAKEN[0] + 1);
+        self.put_down(self.closest(hole, count), true);
+        true
+    }
+
+    fn closest(&self, at: Point, count: usize) -> Vec<usize> {
+        let far = |i: usize| (self.distance(at, i, f64::INFINITY), i);
+        let mut all: Vec<_> = (0..self.kind.len()).map(far).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all.into_iter().take(count).map(|x| x.1).collect()
+    }
+
+    /// Two different large pieces trade places, or a hole is filled anew.
     fn swap(&mut self) {
+        self.work.swaps += 1;
+        let share = self.opts.rebuild;
+        if self.cell && share > 0. && self.rng.unit() < share {
+            let begin = Instant::now();
+            let done = self.rebuild();
+            self.work.rebuild += begin.elapsed().as_secs_f64();
+            if done {
+                self.work.rebuilds += 1;
+                return;
+            }
+        }
         let pick = |rng: &mut Rng, big: &[usize]| big[rng.below(big.len())];
         let a = pick(&mut self.rng, &self.big);
         for _ in 0..30 {
@@ -1066,10 +1290,81 @@ impl<'a> Pack<'a> {
         }
     }
 
+    /// Height without any piece in the middle of every column of the cell.
+    fn empty(&self) -> [f64; COLUMNS] {
+        let wide = self.length / COLUMNS as f64;
+        let middle = |k: i64| (k as f64 + 0.5) * wide;
+        // The middles from `lo` on and below `hi`.
+        let within = |lo: f64, hi: f64| {
+            let first = |x: f64| (x / wide - 0.5).ceil() as i64;
+            first(lo)..first(hi)
+        };
+        let column = |k: i64| k.rem_euclid(COLUMNS as i64) as usize;
+        let mut filled = [0.; COLUMNS];
+        for (&t, p) in self.kind.iter().zip(&self.pose) {
+            let shape = &self.shapes[t];
+            if let Some(r) = shape.disk {
+                for k in within(p.x - r, p.x + r) {
+                    let off = middle(k) - p.x;
+                    filled[column(k)] += 2. * (r * r - off * off).max(0.).sqrt();
+                }
+                continue;
+            }
+            // What lies below the upper edges, less what lies below the lower ones.
+            let mut own = [0.; COLUMNS];
+            let at = |v: Point| {
+                let v = geom::rotate(v, p.rot);
+                [v[0] + p.x, v[1]]
+            };
+            let mut a = at(shape.verts[shape.verts.len() - 1]);
+            for &v in &shape.verts {
+                let b = at(v);
+                let slope = (b[1] - a[1]) / (b[0] - a[0]);
+                let sign = if b[0] > a[0] { -1. } else { 1. };
+                for k in within(a[0].min(b[0]), a[0].max(b[0])) {
+                    own[column(k)] += sign * (a[1] + slope * (middle(k) - a[0]));
+                }
+                a = b;
+            }
+            for (filled, own) in filled.iter_mut().zip(own) {
+                *filled += f64::abs(own);
+            }
+        }
+        std::array::from_fn(|k| self.height - filled[k] - filled[COLUMNS - 1 - k])
+    }
+
+    /// Where the cell gets shorter.
+    fn place_to_cut(&mut self) -> f64 {
+        let share = self.opts.cut_sparse;
+        if share > 0. && self.rng.unit() < share {
+            let begin = Instant::now();
+            let empty = self.empty();
+            let mut order: [usize; COLUMNS] = std::array::from_fn(|k| k);
+            order.sort_by(|&a, &b| empty[b].total_cmp(&empty[a]));
+            let k = order[self.rng.below(EMPTIEST)] as f64;
+            self.work.sparse += begin.elapsed().as_secs_f64();
+            return (k + self.rng.unit()) / COLUMNS as f64 * self.length;
+        }
+        self.rng.unit() * self.length
+    }
+
     /// Shorten the cell, or push the edge of the sheet into a loose end.
     fn shorten(&mut self, by: f64) {
-        if self.cell {
-            let cut = self.rng.unit() * self.length;
+        let by = by.min(self.length - self.floor);
+        if self.cell && self.opts.cut_both {
+            // Half of it at `cut`, half at the same place of the copy.
+            let cut = self.place_to_cut();
+            let cut = cut.min(self.length - cut);
+            for p in &mut self.pose {
+                p.x = p.x.rem_euclid(self.length);
+                if p.x >= self.length - cut {
+                    p.x -= by;
+                } else if p.x >= cut {
+                    p.x -= 0.5 * by;
+                }
+            }
+        } else if self.cell {
+            let cut = self.place_to_cut();
             for p in &mut self.pose {
                 p.x = p.x.rem_euclid(self.length);
                 if p.x > cut {
@@ -1083,8 +1378,8 @@ impl<'a> Pack<'a> {
     }
 
     /// Shorten as far as the clock allows and return the shortest clean layout.
-    fn compress(&mut self, clock: &Clock, team: Option<&Team>) -> Option<(f64, Vec<Pose>)> {
-        let begin = Instant::now();
+    /// The shares of the time count from `begin`.
+    fn compress(&mut self, begin: Instant, clock: &Clock, team: Option<&Member>) -> Option<Layout> {
         let total = clock.end.saturating_duration_since(begin).as_secs_f64();
         let passed = |share: f64| begin.elapsed().as_secs_f64() >= share * total;
         let mut best = (f64::INFINITY, Vec::new());
@@ -1098,7 +1393,7 @@ impl<'a> Pack<'a> {
             if clock.out() || !self.cell {
                 return None;
             }
-            self.length *= 1.05;
+            self.length *= self.grow;
         }
         let mut best = (self.length, self.pose.clone());
         let mut pool: Vec<(f64, Vec<Pose>)> = Vec::new();
@@ -1109,7 +1404,7 @@ impl<'a> Pack<'a> {
         // Large steps first, then small ones that may leave the best layout.
         let mut fast = true;
         self.shorten(0.01 * best.0);
-        while !passed(EXPLORE) && !clock.out() {
+        while !passed(EXPLORE) && !clock.out() && best.0 > self.floor {
             if team.is_some_and(|t| t.trade(&mut best)) {
                 (fast, self.length) = (false, best.0);
                 self.pose.clone_from(&best.1);
@@ -1122,6 +1417,7 @@ impl<'a> Pack<'a> {
                     false => self.clean(PATIENCE, STRIKES, &early, team),
                 };
             if done {
+                self.work.shortened += 1;
                 best = (self.length, self.pose.clone());
                 pool.clear();
                 self.shorten(if fast { 0.01 } else { 0.001 } * best.0);
@@ -1141,7 +1437,7 @@ impl<'a> Pack<'a> {
                 self.swap();
             }
         }
-        while !clock.out() {
+        while !clock.out() && best.0 > self.floor {
             if let Some(team) = team {
                 team.trade(&mut best);
             }
@@ -1153,6 +1449,7 @@ impl<'a> Pack<'a> {
                 break;
             }
             if self.clean(PATIENCE, STRIKES + 1, clock, team) {
+                self.work.shortened += 1;
                 best = (self.length, self.pose.clone());
             }
         }
@@ -1163,34 +1460,30 @@ impl<'a> Pack<'a> {
     }
 }
 
-/// From a certain time on, threads that search the same cell go on from the
-/// shortest layout that any of them has found.
-struct Team {
-    from: Instant,
-    best: Mutex<(f64, Vec<Pose>)>,
+/// A length and the poses.
+type Layout = (f64, Vec<Pose>);
+
+/// The shortest layout that several threads have found.
+struct Board {
+    best: Mutex<Layout>,
     /// Bits of the shortest length, to look at without a lock.
     length: AtomicU64,
 }
 
-impl Team {
-    fn new(from: Instant) -> Self {
+impl Board {
+    fn new() -> Self {
         Self {
-            from,
             best: Mutex::new((f64::INFINITY, Vec::new())),
             length: AtomicU64::new(f64::INFINITY.to_bits()),
         }
     }
 
-    /// Is a layout of this length of no use to the others?
-    fn beats(&self, length: f64) -> bool {
-        f64::from_bits(self.length.load(Ordering::Relaxed)) <= length
+    fn length(&self) -> f64 {
+        f64::from_bits(self.length.load(Ordering::Relaxed))
     }
 
     /// Show the own layout or take a shorter one. True if `best` is new.
-    fn trade(&self, best: &mut (f64, Vec<Pose>)) -> bool {
-        if Instant::now() < self.from {
-            return false;
-        }
+    fn trade(&self, best: &mut Layout) -> bool {
         let mut top = self.best.lock().unwrap();
         if best.0 <= top.0 {
             if best.0 < top.0 {
@@ -1202,6 +1495,144 @@ impl Team {
         best.clone_from(&top);
         true
     }
+}
+
+/// From a certain time on, threads that search the same cell go on from the
+/// shortest layout that any of them has found.
+struct Team {
+    from: Instant,
+    main: Board,
+    second: Option<Second>,
+}
+
+/// The second best cell of a team, for half of its threads.
+struct Second {
+    /// Threads from this one on may change over.
+    first: usize,
+    /// They do so after this long without progress, once.
+    wait: Duration,
+    /// From here on all threads share the main board again.
+    until: Instant,
+    on: AtomicBool,
+    board: Board,
+    state: Mutex<Start>,
+}
+
+/// The best cell of every thread when the sharing began, and when the common one
+/// last got shorter.
+struct Start {
+    own: Vec<Option<Layout>>,
+    last: Instant,
+}
+
+impl Team {
+    fn new(from: Instant) -> Self {
+        Self {
+            from,
+            main: Board::new(),
+            second: None,
+        }
+    }
+
+    fn with_second(mut self, threads: usize, wait: f64, until: Instant) -> Self {
+        self.second = Some(Second {
+            first: first_half(threads),
+            wait: Duration::from_secs_f64(wait),
+            until,
+            on: AtomicBool::new(false),
+            board: Board::new(),
+            state: Mutex::new(Start {
+                own: vec![None; threads],
+                last: self.from,
+            }),
+        });
+        self
+    }
+
+    fn member(&self, id: usize) -> Member<'_> {
+        Member {
+            team: self,
+            id,
+            aside: AtomicBool::new(false),
+        }
+    }
+
+    fn has_split(&self) -> bool {
+        let on = |s: &Second| s.on.load(Ordering::Relaxed);
+        self.second.as_ref().is_some_and(on)
+    }
+}
+
+/// One thread of a team.
+struct Member<'a> {
+    team: &'a Team,
+    id: usize,
+    /// It has taken the second cell.
+    aside: AtomicBool,
+}
+
+impl Member<'_> {
+    /// Does this thread work on the second cell now, or should it?
+    fn splits(&self, second: &Second) -> bool {
+        self.id >= second.first
+            && second.on.load(Ordering::Relaxed)
+            && Instant::now() < second.until
+    }
+
+    /// Is a layout of this length of no use to the others?
+    fn beats(&self, length: f64) -> bool {
+        match &self.team.second {
+            Some(second) if self.splits(second) => {
+                !self.aside.load(Ordering::Relaxed) || second.board.length() <= length
+            }
+            _ => self.team.main.length() <= length,
+        }
+    }
+
+    /// Show the own layout or take another one. True if `best` is new.
+    fn trade(&self, best: &mut Layout) -> bool {
+        let now = Instant::now();
+        if now < self.team.from {
+            return false;
+        }
+        let main = &self.team.main;
+        let Some(second) = &self.team.second else {
+            return main.trade(best);
+        };
+        if self.aside.load(Ordering::Relaxed) && now < second.until {
+            return second.board.trade(best);
+        }
+        let mut state = second.state.lock().unwrap();
+        state.own[self.id].get_or_insert_with(|| best.clone());
+        let before = main.length();
+        let new = main.trade(best);
+        if main.length() < before {
+            state.last = now;
+        }
+        if !second.on.load(Ordering::Relaxed)
+            && now < second.until
+            && now.saturating_duration_since(state.last) >= second.wait
+        {
+            let mut own: Vec<_> = state.own.iter().flatten().collect();
+            own.retain(|cell| cell.0.is_finite());
+            own.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some(cell) = own.get(1) {
+                second.board.trade(&mut (*cell).clone());
+                second.on.store(true, Ordering::Relaxed);
+            }
+        }
+        if !self.splits(second) {
+            return new;
+        }
+        self.aside.store(true, Ordering::Relaxed);
+        best.clone_from(&second.board.best.lock().unwrap());
+        true
+    }
+}
+
+/// Threads up to here keep the best cell, or start from a tile.
+fn first_half(threads: usize) -> usize {
+    threads.div_ceil(2)
 }
 
 /// The best few places of one move, no two of them alike.
@@ -1257,6 +1688,7 @@ pub struct Repeat {
     sets: usize,
     /// Ends for a cut at the middle of the cell copy and half a period later.
     ends: [End; 2],
+    pub work: Work,
 }
 
 /// The cell as a list of centers from 0 to one period, for a cut `half` times
@@ -1297,6 +1729,7 @@ struct Search<'a> {
     shapes: &'a [Shape],
     forms: &'a [Form],
     opts: &'a PeriodOptions,
+    work: Mutex<Work>,
 }
 
 /// A cell: its period and one set.
@@ -1312,7 +1745,8 @@ fn shortest(cells: Vec<Option<Cell>>, count: usize) -> Vec<Cell> {
 
 impl Search<'_> {
     /// The densest cell of one run, by its period.
-    fn cell(&self, seed: u64, clock: Clock, team: &Team) -> Option<Cell> {
+    fn cell(&self, seed: u64, clock: Clock, team: &Member) -> Option<Cell> {
+        let begin = Instant::now();
         let (inst, height) = (self.inst, self.inst.w);
         let mut set = Vec::new();
         for (t, piece) in inst.types.iter().enumerate() {
@@ -1323,22 +1757,78 @@ impl Search<'_> {
             let angle = *self.forms[t].angles.iter().find(upright)?;
             set.extend((0..piece.qty).map(|_| (t, Pose::new(0., 0.5 * height, angle))));
         }
-        let (free, length) = (set.len(), 2. * inst.set_area() / (0.5 * height));
+        let pack = self.large_first(&set, seed, begin, &clock);
+        let pack = pack.unwrap_or_else(|| self.at_random(set, seed));
+        self.shorten(pack, begin, &clock, team)
+    }
+
+    fn at_random(&self, set: Vec<(usize, Pose)>, seed: u64) -> Pack<'_> {
+        let (free, length) = (set.len(), 2. * self.inst.set_area() / (0.5 * self.inst.w));
         let mut pack = Pack::new(self, set, free, true, length, seed);
         for i in 0..free {
             if let Some(p) = (0..50).find_map(|_| pack.sample(i, None)) {
                 pack.pose[i] = p;
             }
         }
-        let (period, pose) = pack.compress(&clock, Some(team))?;
-        Some((period, pack.kind.into_iter().zip(pose).collect()))
+        pack
     }
 
-    /// Go on from a clean cell.
-    fn go_on(&self, (period, set): Cell, seed: u64, clock: Clock, team: &Team) -> Option<Cell> {
+    /// Search with the large pieces alone for a while, then put the small ones
+    /// between them. None without small pieces, or without a cell in time.
+    fn large_first(
+        &self,
+        set: &[(usize, Pose)],
+        seed: u64,
+        begin: Instant,
+        clock: &Clock,
+    ) -> Option<Pack<'_>> {
+        let share = self.opts.big_first;
+        let area = |i: usize| self.shapes[set[i].0].area;
+        let largest = (0..set.len()).map(area).fold(0., f64::max);
+        let is_small = |&i: &usize| area(i) < SMALL * largest;
+        let (small, large): (Vec<_>, Vec<_>) = (0..set.len()).partition(is_small);
+        if share <= 0. || small.is_empty() {
+            return None;
+        }
+        let total = clock.end.saturating_duration_since(begin);
+        let early = Clock {
+            end: begin + total.mul_f64(share),
+            ..*clock
+        };
+        let mut pack = self.at_random(large.iter().map(|&i| set[i]).collect(), seed);
+        pack.floor = 2. * self.inst.set_area() / (DENSE * self.inst.w);
+        let found = pack.compress(begin, &early, None);
+        self.work.lock().unwrap().add(&pack.work);
+        let (length, pose) = found?;
+        let mut all = set.to_vec();
+        for (&i, p) in large.iter().zip(pose) {
+            all[i].1 = p;
+        }
+        let mut full = Pack::new(self, all, set.len(), true, length, seed);
+        (full.rng, full.grow) = (pack.rng, GROW[1]);
+        full.put_down(small, false);
+        Some(full)
+    }
+
+    /// Go on from a cell.
+    fn go_on(&self, (period, set): Cell, seed: u64, clock: Clock, team: &Member) -> Option<Cell> {
         let free = set.len();
         let mut pack = Pack::new(self, set, free, true, period, seed);
-        let (period, pose) = pack.compress(&clock, Some(team))?;
+        // Only a tile may not be clean yet, by a hair.
+        pack.grow = GROW[1];
+        self.shorten(pack, Instant::now(), &clock, team)
+    }
+
+    fn shorten(
+        &self,
+        mut pack: Pack,
+        begin: Instant,
+        clock: &Clock,
+        team: &Member,
+    ) -> Option<Cell> {
+        let found = pack.compress(begin, clock, Some(team));
+        self.work.lock().unwrap().add(&pack.work);
+        let (period, pose) = found?;
         Some((period, pack.kind.into_iter().zip(pose).collect()))
     }
 
@@ -1387,7 +1877,7 @@ impl Search<'_> {
         reach: f64,
         seed: u64,
         clock: Clock,
-        team: Option<&Team>,
+        team: Option<&Member>,
     ) -> Option<End> {
         let front = 0.5 * period * sets as f64;
         let shift = start.front - front;
@@ -1411,7 +1901,7 @@ impl Search<'_> {
         let behind = behind.iter().map(|(t, p)| (*t, moved(p, shift, 0.)));
         placed.extend(behind.filter(|x| self.left(x) < room + self.opts.gap_mm));
         let mut pack = Pack::new(self, placed, free, false, room, seed);
-        let (length, pose) = pack.compress(&clock, team)?;
+        let (length, pose) = pack.compress(Instant::now(), &clock, team)?;
         let packed = pack.kind.into_iter().zip(pose);
         Some(End {
             front: start.front + length - room,
@@ -1478,7 +1968,7 @@ impl Search<'_> {
                 REACH_MM[1],
                 seed,
                 clock,
-                Some(team),
+                Some(&team.member(i % threads)),
             );
             keep(half, end);
         });
@@ -1517,11 +2007,12 @@ pub fn suits(inst: &Instance) -> bool {
 }
 
 /// Search a repeating cell, then pack its two ends. None if the pieces do not
-/// suit it or none was found in time.
+/// suit it or none was found in time. `tile` holds one set, for `from_tile`.
 pub fn find(
     inst: &Instance,
     shapes: &[Shape],
     opts: &PeriodOptions,
+    tile: Option<&Solution>,
     seed: u64,
     clock: Clock,
 ) -> Option<Repeat> {
@@ -1536,6 +2027,7 @@ pub fn find(
         shapes,
         forms: &forms,
         opts,
+        work: Mutex::default(),
     };
     let until = |s: f64| Clock {
         end: clock.end.min(begin + Duration::from_secs_f64(s)),
@@ -1544,8 +2036,16 @@ pub fn find(
     let runs = (opts.cell_s / opts.run_s).round().max(1.) as usize;
     let run_s = opts.cell_s / runs as f64;
     let teams: Vec<_> = (0..runs)
-        .map(|r| Team::new(until(opts.share_s(r, run_s)).end))
+        .map(|r| {
+            let team = Team::new(until(opts.share_s(r, run_s)).end);
+            let fine = until(run_s * (r as f64 + EXPLORE)).end;
+            match opts.second_cell {
+                true => team.with_second(threads, WAIT * run_s, fine),
+                false => team,
+            }
+        })
         .collect();
+    let tile = tile.map(|tile| from_tile(shapes, &forms, tile));
     let shorter = |a: &Option<Cell>, b: &Option<Cell>| {
         let period = |c: &Option<Cell>| c.as_ref().map_or(f64::INFINITY, |c| c.0);
         period(a).total_cmp(&period(b))
@@ -1554,24 +2054,26 @@ pub fn find(
     if opts.starts > 1 {
         let all = super::parallel(opts.starts * threads, threads, |i| {
             let end = until(opts.start_end_s(i));
-            search.cell(seed + i as u64, end, &Team::new(clock.end))
+            search.cell(seed + i as u64, end, &Team::new(clock.end).member(0))
         });
         begun = shortest(all, threads);
     }
     let mut cells: Vec<Option<Cell>> = Vec::new();
     thread::scope(|s| {
-        let (search, teams, begun) = (&search, &teams, &begun);
+        let (search, teams, begun, tile) = (&search, &teams, &begun, &tile);
         let workers: Vec<_> = (0..threads)
             .map(|t| {
                 s.spawn(move || {
                     let run = |r: usize| {
                         let end = until(run_s * (r + 1) as f64);
-                        match begun.get(t) {
+                        let team = &teams[r].member(t);
+                        let from = tile.as_ref().filter(|_| t < first_half(threads));
+                        match from.or(begun.get(t)) {
                             Some(cell) => {
-                                search.go_on(cell.clone(), seed + 500 + t as u64, end, &teams[r])
+                                search.go_on(cell.clone(), seed + 500 + t as u64, end, team)
                             }
                             // Also if the short searches left too few clean cells.
-                            None => search.cell(seed + (r * threads + t) as u64, end, &teams[r]),
+                            None => search.cell(seed + (r * threads + t) as u64, end, team),
                         }
                     };
                     (0..runs).map(run).min_by(shorter).flatten()
@@ -1585,6 +2087,10 @@ pub fn find(
             }
         }
     });
+    let mut work = *search.work.lock().unwrap();
+    let all = threads as f64 * begin.elapsed().as_secs_f64();
+    (work.sparse, work.rebuild) = (work.sparse / all, work.rebuild / all);
+    work.second_cell = teams.iter().any(Team::has_split);
     let (period, set) = cells.into_iter().min_by(shorter).flatten()?;
     let sets = search.end_sets(period, &set);
     let end = until(begin.elapsed().as_secs_f64() + opts.cap_s);
@@ -1595,7 +2101,23 @@ pub fn find(
         set,
         sets,
         ends,
+        work,
     })
+}
+
+/// A cell of one tile and its half-turned copy, with the gap on both sides.
+fn from_tile(shapes: &[Shape], forms: &[Form], tile: &Solution) -> Cell {
+    let pose = |p: &Placement| (p.type_idx, shapes[p.type_idx].pose(p));
+    let mut set: Vec<_> = tile.placements.iter().map(pose).collect();
+    // The threads trade poses, so the pieces need the order of the types.
+    set.sort_by_key(|x| x.0);
+    let boxes = set.iter().map(|(t, p)| forms[*t].bounds(p));
+    let start = [f64::INFINITY, f64::NEG_INFINITY];
+    let [lo, hi] = boxes.fold(start, |[lo, hi], b| [lo.min(b[0]), hi.max(b[1])]);
+    for (_, p) in &mut set {
+        *p = moved(p, 0.5 * TILE_GAP_MM - lo, 0.);
+    }
+    (2. * (hi - lo + TILE_GAP_MM), set)
 }
 
 impl Repeat {
@@ -1676,7 +2198,7 @@ mod tests {
             end: Instant::now() + Duration::from_secs(60),
             cancel: &cancel,
         };
-        let repeat = find(&inst, &shapes, &opts, 1, clock).unwrap();
+        let repeat = find(&inst, &shapes, &opts, None, 1, clock).unwrap();
         assert!(2. * inst.set_area() / (repeat.period() * inst.w) > 0.5);
         let least = 2 * repeat.sets;
         let most = repeat.count(inst.l);
@@ -1736,7 +2258,7 @@ mod tests {
             end: begin + Duration::from_secs_f64(s),
             cancel: &cancel,
         };
-        let repeat = find(&inst, &shapes, &opts, 1, after(60.)).unwrap();
+        let repeat = find(&inst, &shapes, &opts, None, 1, after(60.)).unwrap();
         // The short searches are a part of the time for the cells.
         assert!(begin.elapsed().as_secs_f64() < opts.cell_s + opts.cap_s + 2.);
         let m = repeat.count(inst.l);
@@ -1751,6 +2273,7 @@ mod tests {
             shapes: &shapes,
             forms: &forms,
             opts: &opts,
+            work: Mutex::default(),
         };
         let begin = Instant::now();
         let after = |s: f64| Clock {
@@ -1758,9 +2281,442 @@ mod tests {
             cancel: &cancel,
         };
         let team = Team::new(after(60.).end);
+        let team = team.member(0);
         let first = search.cell(1, after(0.5), &team).unwrap();
         let next = search.go_on(first.clone(), 2, after(1.5), &team).unwrap();
         assert!(next.0 <= first.0 && next.1.len() == first.1.len());
+    }
+
+    const MIXED: &str = r#"{"L":3000,"W":400,"pieces":[
+        {"id":"a","quantity":3,"vertices":[[0,0],[190,0],[0,250]]},
+        {"id":"b","quantity":2,"vertices":[[0,0],[120,0],[120,60],[60,60],[60,180],[0,180]]},
+        {"id":"c","quantity":4,"center":[0,0],"radius":18}]}"#;
+    /// Two rectangles fill the large pieces well, and the squares are small.
+    const BRICKS: &str = r#"{"L":3000,"W":420,"pieces":[
+        {"id":"a","quantity":4,"vertices":[[0,0],[200,0],[200,100],[0,100]]},
+        {"id":"b","quantity":6,"vertices":[[0,0],[40,0],[40,40],[0,40]]}]}"#;
+
+    fn with<R>(text: &str, opts: &PeriodOptions, work: impl FnOnce(&Search) -> R) -> R {
+        let inst = parse_instance(text).unwrap();
+        let shapes = shape::prepare(&inst, &CadOptions::default(), 2);
+        let forms: Vec<_> = shapes.iter().map(Form::new).collect();
+        work(&Search {
+            inst: &inst,
+            shapes: &shapes,
+            forms: &forms,
+            opts,
+            work: Mutex::default(),
+        })
+    }
+
+    /// All pieces of one set at random places.
+    fn random_set(search: &Search, seed: u64) -> Vec<(usize, Pose)> {
+        let mut rng = Rng::new(seed);
+        let (length, height) = (900., search.inst.w);
+        let types = search.inst.types.iter().enumerate();
+        types
+            .flat_map(|(t, piece)| (0..piece.qty).map(move |_| t))
+            .map(|t| {
+                let (x, y) = (length * rng.unit(), height * rng.unit());
+                (t, Pose::new(x, y, TAU * rng.unit()))
+            })
+            .collect()
+    }
+
+    /// Outlines of piece `i`, its half-turned copy, and the repeats of both.
+    fn outlines(pack: &Pack, i: usize) -> Vec<Vec<Point>> {
+        let hull = &pack.form(i).hull;
+        let verts = match pack.shapes[pack.kind[i]].disk {
+            Some(_) => hull,
+            None => &pack.shapes[pack.kind[i]].verts,
+        };
+        let poses = [pack.pose[i], turned(&pack.pose[i], pack.height)];
+        let repeats = |p: Pose| (-2..=2).map(move |k| moved(&p, k as f64 * pack.length, 0.));
+        let outline = |p: Pose| {
+            let place = |&v: &Point| {
+                let v = geom::rotate(v, p.rot);
+                [v[0] + p.x, v[1] + p.y]
+            };
+            verts.iter().map(place).collect()
+        };
+        poses.into_iter().flat_map(repeats).map(outline).collect()
+    }
+
+    #[test]
+    fn the_keys_of_the_fifth_study_are_off_by_default() {
+        let old = r#"{"threads":4,"cell_s":82,"run_s":82,"cap_s":18,"keep_s":6,"gap_mm":1.01}"#;
+        let old: PeriodOptions = serde_json::from_str(old).unwrap();
+        assert!(!old.cut_both && !old.second_cell && !old.from_tile);
+        assert_eq!([old.cut_sparse, old.rebuild, old.big_first], [0.; 3]);
+        for bad in [1.5, -0.1, f64::NAN] {
+            let with = |cut_sparse, rebuild, big_first| PeriodOptions {
+                cut_sparse,
+                rebuild,
+                big_first,
+                ..old.clone()
+            };
+            assert!(with(0.7, 0.7, 0.25).valid());
+            assert!(!with(bad, 0., 0.).valid());
+            assert!(!with(0., bad, 0.).valid());
+            assert!(!with(0., 0., bad).valid());
+        }
+    }
+
+    /// Move pieces and take their copies, or take the copies and move them: with
+    /// two cuts that is the same, with one it is not.
+    #[test]
+    fn two_cuts_move_a_piece_and_its_copy_alike() {
+        for cut_sparse in [0., 0.7, 1.] {
+            for cut_both in [true, false] {
+                let opts = PeriodOptions {
+                    cut_both,
+                    cut_sparse,
+                    ..Default::default()
+                };
+                with(MIXED, &opts, |search| {
+                    let mut worst: f64 = 0.;
+                    for seed in 0..40 {
+                        let set = random_set(search, seed);
+                        let height = search.inst.w;
+                        let copies = set.iter().map(|(t, p)| (*t, turned(p, height)));
+                        let (n, all) = (set.len(), set.iter().copied().chain(copies).collect());
+                        // Another seed, or the first cut goes right through a piece.
+                        let mut pack = Pack::new(search, all, 2 * n, true, 900., 100 + seed);
+                        let old: Vec<_> = pack.pose.iter().map(|p| p.x).collect();
+                        pack.shorten(9.);
+                        assert_eq!(pack.length, 891.);
+                        for (i, old) in old.iter().enumerate() {
+                            let by = old - pack.pose[i].x;
+                            let steps = if cut_both {
+                                [0., 4.5, 9.]
+                            } else {
+                                [0., 9., 9.]
+                            };
+                            assert!(steps.iter().any(|s| (by - s).abs() < 1e-9), "{by}");
+                        }
+                        for i in 0..n {
+                            let copy = turned(&pack.pose[i], height);
+                            let d = copy.x - pack.pose[n + i].x;
+                            worst = worst.max((d - (d / 891.).round() * 891.).abs());
+                            assert_eq!(copy.y, pack.pose[n + i].y);
+                        }
+                    }
+                    assert_eq!(worst < 1e-9, cut_both, "off by {worst}");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn cuts_go_through_the_emptiest_columns() {
+        for cut_both in [true, false] {
+            let opts = PeriodOptions {
+                cut_both,
+                cut_sparse: 1.,
+                ..Default::default()
+            };
+            with(MIXED, &opts, |search| {
+                let mut pack = Pack::new(search, random_set(search, 3), 9, true, 900., 3);
+                // Poses may lie outside the cell when they are measured.
+                pack.pose[0].x += 900.;
+                pack.pose[1].x -= 1800.;
+                let empty = pack.empty();
+                let wide = 900. / COLUMNS as f64;
+                const STEP: f64 = 0.5;
+                let all: Vec<_> = (0..9).flat_map(|i| outlines(&pack, i)).collect();
+                for (k, &empty) in empty.iter().enumerate() {
+                    let x = (k as f64 + 0.5) * wide;
+                    let mut filled = 0.;
+                    // The piece may stand outside the height here, so look further.
+                    let near = |o: &&Vec<Point>| o.iter().any(|v| (v[0] - x).abs() < 250.);
+                    for outline in all.iter().filter(near) {
+                        let ys = (0..2400).map(|j| -400. + (j as f64 + 0.5) * STEP);
+                        filled += ys.filter(|&y| geom::contains(outline, [x, y])).count() as f64;
+                    }
+                    let want = 400. - filled * STEP;
+                    assert!((empty - want).abs() < 3., "column {k}: {empty} {want}");
+                }
+                let mut order: Vec<_> = (0..COLUMNS).collect();
+                order.sort_by(|&a, &b| empty[b].total_cmp(&empty[a]));
+                let mut seen = [0; COLUMNS];
+                for _ in 0..300 {
+                    seen[(pack.place_to_cut() / wide) as usize] += 1;
+                }
+                assert!(order[..EMPTIEST].iter().all(|&k| seen[k] > 20));
+                assert!(order[EMPTIEST..].iter().all(|&k| seen[k] == 0));
+                assert!(pack.work.sparse > 0.);
+            });
+        }
+        // Without the key there is one random number per cut, as before.
+        with(MIXED, &PeriodOptions::default(), |search| {
+            let mut pack = Pack::new(search, random_set(search, 3), 9, true, 900., 3);
+            assert_eq!(pack.place_to_cut(), Rng::new(3).unit() * 900.);
+            assert_eq!(pack.work, Work::default());
+        });
+    }
+
+    #[test]
+    fn a_rebuild_refills_a_hole_and_leaves_all_other_pieces() {
+        let opts = PeriodOptions {
+            rebuild: 1.,
+            ..Default::default()
+        };
+        with(MIXED, &opts, |search| {
+            for seed in 0..12 {
+                let mut set = random_set(search, seed);
+                set.iter_mut().for_each(|x| x.1.y = 100. + 0.5 * x.1.y);
+                let mut pack = Pack::new(search, set, 9, true, 900., seed);
+                let all: Vec<_> = (0..9).flat_map(|i| outlines(&pack, i)).collect();
+                let room = |[x, y]: Point| {
+                    let far = |o: &Vec<Point>| geom::circle_polygon_distance([x, y], 0., o);
+                    all.iter().map(far).fold(y.min(400. - y), f64::min)
+                };
+                let holes = pack.holes();
+                assert_eq!(holes.len(), HOLES);
+                for (at, r) in &holes {
+                    assert!((room(*at) - r).abs() < 1., "{} {r}", room(*at));
+                }
+                let best = (0..=45).flat_map(|i| (1..40).map(move |j| [i, j]));
+                let best = best.map(|at| room(at.map(|k| k as f64 * 10.)));
+                assert!(best.fold(0., f64::max) < holes[0].1 + 1.);
+                for (k, (a, r)) in holes.iter().enumerate() {
+                    for (b, s) in &holes[..k] {
+                        for b in [*b, [-b[0], 400. - b[1]]] {
+                            let near = |n: i32| {
+                                (a[0] - b[0] + 900. * f64::from(n)).hypot(a[1] - b[1]) >= r + s
+                            };
+                            assert!((-2..=2).all(near), "two holes overlap");
+                        }
+                    }
+                }
+
+                let allowed: Vec<_> = holes.iter().map(|h| pack.closest(h.0, TAKEN[1])).collect();
+                let old = pack.pose.clone();
+                pack.swap();
+                let same = |i: &usize| {
+                    let (p, q) = (&old[*i], &pack.pose[*i]);
+                    (p.x, p.y, p.a) == (q.x, q.y, q.a)
+                };
+                let moved: Vec<_> = (0..9).filter(|i| !same(i)).collect();
+                assert!((TAKEN[0]..=TAKEN[1]).contains(&moved.len()));
+                assert!(allowed.iter().any(|a| moved.iter().all(|i| a.contains(i))));
+                assert_eq!((pack.work.swaps, pack.work.rebuilds), (1, 1));
+            }
+        });
+    }
+
+    #[test]
+    fn pieces_are_put_down_past_those_that_still_wait() {
+        with(MIXED, &PeriodOptions::default(), |search| {
+            // All in one place, and there is room enough for every one of them.
+            let set = random_set(search, 1);
+            let set = set.iter().map(|x| (x.0, Pose::new(300., 200., 0.)));
+            let mut pack = Pack::new(search, set.collect(), 9, true, 3000., 1);
+            pack.put_down((0..9).collect(), false);
+            assert_eq!(pack.measure_all(), 0.);
+        });
+    }
+
+    #[test]
+    fn small_pieces_come_after_the_large_ones() {
+        let opts = PeriodOptions {
+            big_first: 0.25,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let after = |s: f64| Clock {
+            end: Instant::now() + Duration::from_secs_f64(s),
+            cancel: &cancel,
+        };
+        with(BRICKS, &opts, |search| {
+            let floor = 2. * search.inst.set_area() / (DENSE * 420.);
+            let team = Team::new(after(60.).end);
+            let (begin, clock) = (Instant::now(), after(20.));
+            let set: Vec<_> = random_set(search, 1);
+            let pack = search.large_first(&set, 1, begin, &clock).unwrap();
+            // Bricks alone reach that length long before their time is over.
+            assert!(
+                (pack.length - floor).abs() < 1e-9,
+                "{} {floor}",
+                pack.length
+            );
+            assert!(begin.elapsed().as_secs_f64() < 5.);
+            assert_eq!(pack.kind, set.iter().map(|x| x.0).collect::<Vec<_>>());
+            assert_eq!((pack.floor, pack.grow), (0., GROW[1]));
+
+            let cell = search.cell(1, after(4.), &team.member(0)).unwrap();
+            let mut pack = Pack::new(search, cell.1, set.len(), true, cell.0, 1);
+            assert_eq!(pack.measure_all(), 0.);
+            assert!(pack.keeps_gap());
+        });
+        // Every piece is large here.
+        let equal = BRICKS.replace("40", "140");
+        with(&equal, &opts, |search| {
+            let set = random_set(search, 1);
+            assert!(
+                search
+                    .large_first(&set, 1, Instant::now(), &after(5.))
+                    .is_none()
+            );
+        });
+        with(BRICKS, &PeriodOptions::default(), |search| {
+            let set = random_set(search, 1);
+            assert!(
+                search
+                    .large_first(&set, 1, Instant::now(), &after(5.))
+                    .is_none()
+            );
+        });
+    }
+
+    #[test]
+    fn half_of_the_threads_take_the_second_cell_once() {
+        let begin = Instant::now();
+        let at = |ms: u64| begin + Duration::from_millis(ms);
+        let team = Team::new(begin).with_second(4, 0.2, at(1200));
+        let all: Vec<_> = (0..4).map(|i| team.member(i)).collect();
+        let cell = |length: f64| (length, vec![Pose::new(length, 0., 0.)]);
+        let mut best = [12., 10., 13., 11.].map(cell);
+        let round = |best: &mut [Layout; 4]| {
+            let new: Vec<_> = all.iter().zip(best).map(|(m, b)| m.trade(b)).collect();
+            new
+        };
+        round(&mut best);
+        round(&mut best);
+        assert_eq!(best.each_ref().map(|b| b.0), [10.; 4]);
+        // Progress starts the wait again.
+        thread::sleep(Duration::from_millis(150));
+        best[0] = cell(9.);
+        round(&mut best);
+        thread::sleep(Duration::from_millis(100));
+        round(&mut best);
+        assert!(!team.has_split());
+        assert_eq!(best.each_ref().map(|b| b.0), [9.; 4]);
+        assert!(!all[2].beats(8.9) && all[2].beats(9.));
+
+        // The second best cell of the start is the one with length 11.
+        thread::sleep(Duration::from_millis(150));
+        all[1].trade(&mut best[1]);
+        assert!(team.has_split() && all[2].beats(8.9), "time to change over");
+        assert_eq!(round(&mut best), [false, false, true, true]);
+        assert_eq!(best.each_ref().map(|b| b.0), [9., 9., 11., 11.]);
+        assert_eq!(best[3].1[0].x, 11.);
+        assert!(!all[2].beats(10.9) && all[2].beats(11.) && all[0].beats(9.));
+        best[3] = cell(8.5);
+        round(&mut best);
+        round(&mut best);
+        assert_eq!(best.each_ref().map(|b| b.0), [9., 9., 8.5, 8.5]);
+        // It happens once, no matter how long nothing gets shorter.
+        thread::sleep(Duration::from_millis(250));
+        round(&mut best);
+        assert_eq!(best.each_ref().map(|b| b.0), [9., 9., 8.5, 8.5]);
+        assert!(
+            Instant::now() < at(1200),
+            "this machine is too slow for the test"
+        );
+
+        // In the end all go on from the shorter one of both.
+        thread::sleep(at(1250) - Instant::now());
+        round(&mut best);
+        round(&mut best);
+        assert_eq!(best.each_ref().map(|b| b.0), [8.5; 4]);
+    }
+
+    #[test]
+    fn a_tile_and_its_copy_are_a_cell_to_start_from() {
+        // One set in the plain solver's frame: four bricks in a column.
+        let place = |k: usize| Placement {
+            type_idx: 0,
+            set_id: 1,
+            theta: 0.,
+            tx: 70.,
+            ty: 2. + 101.01 * k as f64,
+        };
+        let text = BRICKS.replace(r#""quantity":6"#, r#""quantity":1"#);
+        let mut tile = Solution {
+            placements: (0..4).map(place).collect(),
+        };
+        tile.placements.insert(
+            2,
+            Placement {
+                type_idx: 1,
+                set_id: 1,
+                theta: 0.,
+                tx: 271.01,
+                ty: 200.,
+            },
+        );
+        let opts = PeriodOptions {
+            threads: 2,
+            cell_s: 0.6,
+            run_s: 0.6,
+            cap_s: 0.5,
+            from_tile: true,
+            ..Default::default()
+        };
+        let period = 2. * (241.01 + TILE_GAP_MM);
+        with(&text, &opts, |search| {
+            let (length, set) = from_tile(search.shapes, search.forms, &tile);
+            assert!((length - period).abs() < 1e-9);
+            assert_eq!(set.iter().map(|x| x.0).collect::<Vec<_>>(), [0, 0, 0, 0, 1]);
+            let mut pack = Pack::new(search, set, 5, true, length, 1);
+            assert!(pack.measure_all() < 1e-3 || pack.keeps_gap());
+
+            let cancel = AtomicBool::new(false);
+            let clock = Clock {
+                end: Instant::now() + Duration::from_secs(20),
+                cancel: &cancel,
+            };
+            let (inst, shapes) = (search.inst, search.shapes);
+            let repeat = find(inst, shapes, &opts, Some(&tile), 1, clock).unwrap();
+            assert!(repeat.period() <= period * GROW[1]);
+            let m = repeat.count(inst.l);
+            let (_, placed) = repeat.strip(m).unwrap();
+            let layout = checked(inst, number(inst, shapes, &placed)).unwrap();
+            assert_eq!(layout.0, m);
+        });
+    }
+
+    #[test]
+    fn a_cell_with_all_keys_keeps_the_gap_and_reports_its_work() {
+        let off = PeriodOptions {
+            threads: 4,
+            cell_s: 4.,
+            run_s: 4.,
+            cap_s: 1.,
+            ..Default::default()
+        };
+        let on = PeriodOptions {
+            cut_both: true,
+            cut_sparse: 0.7,
+            rebuild: 0.7,
+            big_first: 0.25,
+            second_cell: true,
+            ..off.clone()
+        };
+        for (opts, keys) in [(&off, false), (&on, true)] {
+            assert!(opts.valid());
+            with(MIXED, opts, |search| {
+                let cancel = AtomicBool::new(false);
+                let clock = Clock {
+                    end: Instant::now() + Duration::from_secs(30),
+                    cancel: &cancel,
+                };
+                let (inst, shapes) = (search.inst, search.shapes);
+                let repeat = find(inst, shapes, opts, None, 1, clock).unwrap();
+                let m = repeat.count(inst.l);
+                let (_, placed) = repeat.strip(m).unwrap();
+                let layout = checked(inst, number(inst, shapes, &placed)).unwrap();
+                assert_eq!(layout.0, m);
+                let work = repeat.work;
+                assert!(work.shortened > 0 && work.swaps >= work.rebuilds);
+                assert_eq!(work.rebuilds > 0, keys);
+                assert_eq!(work.rebuild > 0., keys);
+                assert_eq!(work.sparse > 0., keys);
+                assert!(work.sparse < 1. && work.rebuild < 1.);
+                assert!(keys || !work.second_cell);
+            });
+        }
     }
 
     #[test]
@@ -1780,6 +2736,6 @@ mod tests {
             cell_s: 1.,
             ..Default::default()
         };
-        assert!(find(&inst, &shapes, &opts, 1, clock).is_none());
+        assert!(find(&inst, &shapes, &opts, None, 1, clock).is_none());
     }
 }
