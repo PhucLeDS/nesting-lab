@@ -22,6 +22,11 @@ use std::{
 const PLAN: &str = include_str!("experiment_configs.json");
 const PLAN_4CPU: &str = include_str!("../bench/plan_v5_4cpu.json");
 const PLAN_W2: &str = include_str!("../bench/plan_w2_4cpu.json");
+const PLAN_DOT3: &str = include_str!("../bench/plan_dot3_4cpu.json");
+const PLAN_DOT4: &str = include_str!("../bench/plan_dot4_4cpu.json");
+const PLAN_DELA4: &str = include_str!("../bench/plan_dela4_4cpu.json");
+/// HR, HE, PE and KT as commit 0e8fe3f read them, before the fourth study.
+const CONFIGS_DOT3: &str = include_str!("configs_dot3.txt");
 const SPARROW_EXIT: i32 = 70;
 
 /// Configs of the 16 codes for the new binary, as the lab writes them.
@@ -140,7 +145,7 @@ fn solve_flags_of_the_baseline_give_its_options() {
         #[command(flatten)]
         options: Options,
     }
-    for (plan, threads, workers) in [(PLAN, 8, 2), (PLAN_4CPU, 4, 1)] {
+    for (plan, threads, workers) in [(PLAN, 8, 2), (PLAN_4CPU, 4, 1), (PLAN_DOT3, 4, 1)] {
         let plan: Value = serde_json::from_str(plan).unwrap();
         let codes = plan["codes"].as_array().unwrap();
         let h0 = codes.iter().find(|c| c["id"] == "H0").unwrap();
@@ -300,6 +305,117 @@ fn codes_of_the_second_study_parse_and_change_no_old_one() {
     bad("TP", &|c| c["cell_tuned"] = Value::Null);
     bad("PZ", &|c| c["spare"] = Value::Null);
     bad("PZ", &|c| c["relax"] = Value::Null);
+}
+
+fn code_of(plan: &str, code: &str) -> Value {
+    let all = configs_of(plan);
+    all.into_iter().find(|(id, _)| id == code).unwrap().1
+}
+
+/// The keys of the fourth study are off by default, so old codes stay the same.
+#[test]
+fn the_fourth_study_changes_no_old_code() {
+    let off = [", starts: 1, share_from: 0.4", ", unsuited: None"];
+    let text = |plan: &str, code: &str| {
+        let text = format!("{:?}", parse(&code_of(plan, code)).unwrap());
+        off.iter().fold(text, |text, key| text.replace(key, ""))
+    };
+    let before: Vec<_> = CONFIGS_DOT3.lines().collect();
+    for (code, before) in ["HR", "HE", "PE", "KT"].iter().zip(&before) {
+        assert!(before.contains(&format!("code: \"{code}\"")));
+        assert_eq!(text(PLAN_DOT3, code), *before, "{code}");
+    }
+    assert_eq!(text(PLAN_DOT4, "KT"), before[3]);
+    assert_eq!(text(PLAN_DELA4, "KT"), before[3]);
+    assert_eq!(text(PLAN_DELA4, "PE"), before[2]);
+}
+
+#[test]
+fn codes_of_the_fourth_study_differ_only_in_their_keys() {
+    let kt = code_of(PLAN_DOT4, "KT");
+    let mut codes = Vec::new();
+    for (id, cfg) in configs_of(PLAN_DOT4) {
+        let mut want = kt.clone();
+        want["code"] = json!(id);
+        let period = &mut want["period"];
+        if id.contains('A') {
+            period["starts"] = json!(2);
+        }
+        if id.contains('B') {
+            period["share_from"] = json!(0.2);
+        }
+        if id.contains('C') {
+            period["cell_s"] = json!(90);
+            period["run_s"] = json!(90);
+            period["cap_s"] = json!(10);
+        }
+        assert_eq!(cfg, want, "{id}");
+        parse(&cfg).unwrap();
+        codes.push(id);
+    }
+    let all = ["KT", "KA", "KB", "KC", "KAB", "KAC", "KBC", "KABC"];
+    assert_eq!(codes, all);
+    assert_eq!(code_of(PLAN_DELA4, "KABC"), code_of(PLAN_DOT4, "KABC"));
+
+    // KE holds KT and, for other pieces, all of PE with the final nudge.
+    let mut ke = code_of(PLAN_DELA4, "KE");
+    let mut other = ke.as_object_mut().unwrap().remove("unsuited").unwrap();
+    ke["code"] = json!("KT");
+    assert_eq!(ke, kt);
+    assert_eq!(other["final_nudge"], json!(true));
+    other.as_object_mut().unwrap().remove("final_nudge");
+    other["code"] = json!("PE");
+    assert_eq!(other, code_of(PLAN_DOT3, "PE"));
+
+    let bad = |plan: &str, code: &str, change: &dyn Fn(&mut Value)| {
+        let mut cfg = code_of(plan, code);
+        change(&mut cfg);
+        assert!(parse(&cfg).is_err(), "{cfg}");
+    };
+    bad(PLAN_DOT4, "KA", &|c| c["period"]["starts"] = json!(0));
+    bad(PLAN_DOT4, "KA", &|c| c["period"]["starts"] = json!(6));
+    bad(PLAN_DOT4, "KA", &|c| c["period"]["run_s"] = json!(41));
+    bad(PLAN_DOT4, "KB", &|c| c["period"]["share_from"] = json!(0));
+    bad(PLAN_DOT4, "KB", &|c| c["period"]["share_from"] = json!(1.1));
+    let ke = code_of(PLAN_DELA4, "KE");
+    bad(PLAN_DELA4, "KE", &|c| c["source"] = json!("hpfn"));
+    bad(PLAN_DELA4, "KE", &|c| c["unsuited"] = ke.clone());
+    bad(PLAN_DELA4, "KE", &|c| c["unsuited"]["stop_s"] = json!(109));
+}
+
+/// KE searches a cell where the pieces suit one, and else starts as PE does.
+#[test]
+fn unsuited_pieces_get_the_other_config_from_the_start() {
+    let suited = parse_instance(
+        r#"{"L":3000,"W":400,"pieces":[
+            {"id":"a","quantity":2,"vertices":[[0,0],[190,0],[0,250]]},
+            {"id":"b","quantity":1,"vertices":[[0,0],[120,0],[120,60],[60,60],[60,180],[0,180]]}]}"#,
+    )
+    .unwrap();
+    // One tiny set does not fill the height of the sheet.
+    let tiny = parse_instance(
+        r#"{"L":700,"W":400,"pieces":[
+            {"id":"s","quantity":1,"vertices":[[0,0],[60,0],[60,50],[0,50]]}]}"#,
+    )
+    .unwrap();
+    let mut cfg = quick(code_of(PLAN_DELA4, "KE"), 9.);
+    cfg["unsuited"] = quick(cfg["unsuited"].clone(), 9.);
+    let cfg = parse(&cfg).unwrap();
+    std::thread::scope(|s| {
+        for (inst, cell) in [(&suited, true), (&tiny, false)] {
+            let cfg = &cfg;
+            s.spawn(move || {
+                let start = Instant::now();
+                let (sol, stats) = solve(inst, cfg, start).unwrap();
+                assert!(start.elapsed() < Duration::from_secs(9));
+                assert_eq!(strict(inst, &sol), (stats.n, 0));
+                assert_eq!(stats.code, "KE");
+                assert_eq!(!stats.period.is_empty(), cell);
+                // Only a run with spare time notes the result of the plain solver.
+                assert_eq!(stats.n_hpfn > 0, !cell);
+            });
+        }
+    });
 }
 
 /// The new builder and the new finishing kinds run only in their own codes.

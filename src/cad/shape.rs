@@ -138,15 +138,33 @@ fn mbr(hull: &[Point]) -> Mbr {
     best.expect("a hull has edges").1
 }
 
-/// Signed distance to the outline, negative inside.
-fn signed_distance(edges: &[[f64; 5]], x: f64, y: f64) -> f64 {
+/// Sides of the smallest box around a piece, as in its `Shape`.
+pub fn size(piece: &PieceType) -> [f64; 2] {
+    if let Some(r) = piece.radius {
+        return [2. * r; 2];
+    }
+    let verts = around(&piece.verts, centroid(&piece.verts).1);
+    let smallest = mbr(&geom::convex_hull(&verts));
+    [smallest.w, smallest.h]
+}
+
+fn around(verts: &[Point], center: Point) -> Vec<Point> {
+    let from = |p: &Point| [p[0] - center[0], p[1] - center[1]];
+    verts.iter().map(from).collect()
+}
+
+/// Signed distance to the outline, negative inside. Every edge comes with the
+/// height of its end, because `ay + dy` can miss that by one rounding step. A row
+/// of the grid in between then counts one crossing only, and points far outside
+/// the piece look like the inside of it.
+fn signed_distance(edges: &[[f64; 6]], x: f64, y: f64) -> f64 {
     let (mut best, mut inside) = (f64::INFINITY, false);
-    for &[ax, ay, dx, dy, inv] in edges {
+    for &[ax, ay, dx, dy, inv, by] in edges {
         let (px, py) = (x - ax, y - ay);
         let t = ((px * dx + py * dy) * inv).clamp(0., 1.);
         let (ex, ey) = (px - t * dx, py - t * dy);
         best = best.min(ex * ex + ey * ey);
-        if (ay > y) != (ay + dy > y) && ((dx * py - dy * px > 0.) == (dy > 0.)) {
+        if (ay > y) != (by > y) && ((dx * py - dy * px > 0.) == (dy > 0.)) {
             inside = !inside;
         }
     }
@@ -163,7 +181,7 @@ fn grid(verts: &[Point], opts: &CadOptions) -> Grid {
     let edges: Vec<_> = geom::edges(verts)
         .map(|(a, b)| {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            [a[0], a[1], dx, dy, 1. / (dx * dx + dy * dy)]
+            [a[0], a[1], dx, dy, 1. / (dx * dx + dy * dy), b[1]]
         })
         .collect();
     let mut v = Vec::with_capacity(nx * ny);
@@ -290,10 +308,7 @@ impl Shape {
 
     fn polygon(input: &[Point], opts: &CadOptions) -> Self {
         let (area, centroid) = centroid(input);
-        let verts: Vec<_> = input
-            .iter()
-            .map(|p| [p[0] - centroid[0], p[1] - centroid[1]])
-            .collect();
+        let verts = around(input, centroid);
         let hull = geom::convex_hull(&verts);
         let grid = grid(&verts, opts);
         let mut poles = grid.poles(opts.poles);

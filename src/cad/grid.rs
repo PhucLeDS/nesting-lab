@@ -225,3 +225,43 @@ impl Sheet {
         row[last] |= tail;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        cad::{CadOptions, shape},
+        io::parse_instance,
+    };
+
+    /// The lowest corner of these triangles lies on a row of the distance grid,
+    /// up to rounding. Half of that row, far outside the piece, once counted as
+    /// inside and gave sample points there. `seek` then read behind the last row.
+    #[test]
+    fn a_corner_on_a_row_of_the_distance_grid_gives_no_sample_outside() {
+        for [a, b, c, d] in [
+            [55, 101, 0, 251],
+            [119, 73, 0, 292],
+            [214, 84, 119, 278],
+            [227, 54, 35, 326],
+        ] {
+            let inst = parse_instance(&format!(
+                r#"{{"L":600,"W":400,"pieces":[
+                    {{"id":"t","quantity":1,"vertices":[[0,0],[{a},{b}],[{c},{d}]]}}]}}"#
+            ))
+            .unwrap();
+            let shape = &shape::prepare(&inst, &CadOptions::default(), 1)[0];
+            for k in 0..72 {
+                let f = Facing::new(shape, k as f64 * 5f64.to_radians());
+                let (top, right) = ((f.h + 0.5) as u32, (f.w + 0.5) as u32);
+                assert!(f.cells.iter().all(|&(y, x)| y <= top && x <= right));
+                let last = f.rows(inst.w) - 1;
+                let limit = (inst.l - f.w) as usize;
+                assert_eq!(
+                    Sheet::new(inst.w, inst.l).seek(&f, last, limit, limit),
+                    Some(limit)
+                );
+            }
+        }
+    }
+}

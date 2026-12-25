@@ -192,6 +192,9 @@ pub struct Config {
     pub relax: Option<RelaxOptions>,
     pub tempering: Option<TemperingOptions>,
     pub period: Option<PeriodOptions>,
+    /// Key of the fourth study: the config to use from the start, instead of this
+    /// one, for pieces that do not suit a repeating cell.
+    pub unsuited: Option<Box<Config>>,
 }
 
 fn along_the_sheet() -> Vec<Axis> {
@@ -220,6 +223,12 @@ impl Config {
             if self.source != Source::Hpfn && self.spare_time != SpareTime::Off {
                 return Err("spare_time needs the hpfn source".into());
             }
+        }
+        if let Some(other) = &self.unsuited {
+            if self.source != Source::Period || other.unsuited.is_some() {
+                return Err("unsuited needs the period source, and only once".into());
+            }
+            other.check().map_err(|e| format!("unsuited: {e}"))?;
         }
         let known: [&[Finish]; 7] = [
             &[],
@@ -523,6 +532,13 @@ pub struct Stats {
 
 /// Solve one instance. `start` is the process start: every limit counts from it.
 pub fn solve(inst: &Instance, cfg: &Config, start: Instant) -> Result<(Solution, Stats), String> {
+    if let Some(other) = &cfg.unsuited
+        && !period::suits(inst)
+    {
+        let (solution, mut stats) = solve(inst, other, start)?;
+        stats.code.clone_from(&cfg.code);
+        return Ok((solution, stats));
+    }
     if cfg.forbid_sparrow {
         engine::forbid_sparrow();
     }

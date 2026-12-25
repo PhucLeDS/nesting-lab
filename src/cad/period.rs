@@ -8,7 +8,7 @@
 //! README of team BeyondTheLimit. The code is new and uses neither source.
 use super::{
     Clock, Rng,
-    shape::{Outline, Pose, Shape},
+    shape::{self, Outline, Pose, Shape},
 };
 use crate::{
     Instance,
@@ -54,6 +54,8 @@ const STRIKES: usize = 2;
 const EXPLORE: f64 = 0.8;
 /// Share of a run before the threads begin to share their best layout.
 const ALONE: f64 = 0.4;
+/// Share of `cell_s` that each of the short searches before the long one gets.
+const START_SHARE: f64 = 0.1;
 /// What begins this close to the cut gets loose: in the many short searches for
 /// an end, and in the last long one.
 const REACH_MM: [f64; 2] = [200., 350.];
@@ -77,6 +79,22 @@ pub struct PeriodOptions {
     pub keep_s: f64,
     /// Clearance during the search. The check asks for the gap of the task.
     pub gap_mm: f64,
+    // Keys of the fourth study. The defaults leave the search as it was.
+    /// Random starts per thread. If more than one, each gets a short search and
+    /// the threads go on from the shortest cells, one each.
+    #[serde(default = "one_start")]
+    pub starts: usize,
+    /// Share of the time for the cells before the threads share their best one.
+    #[serde(default = "alone")]
+    pub share_from: f64,
+}
+
+fn one_start() -> usize {
+    1
+}
+
+fn alone() -> f64 {
+    ALONE
 }
 
 impl Default for PeriodOptions {
@@ -88,6 +106,8 @@ impl Default for PeriodOptions {
             cap_s: 10.,
             keep_s: 25.,
             gap_mm: 1.01,
+            starts: one_start(),
+            share_from: alone(),
         }
     }
 }
@@ -96,7 +116,26 @@ impl PeriodOptions {
     pub fn valid(&self) -> bool {
         let positive = |v: f64| v.is_finite() && v > 0.;
         let times = [self.cell_s, self.run_s, self.cap_s, self.keep_s];
-        self.threads > 0 && times.into_iter().all(positive) && self.gap_mm >= 1. && self.gap_mm < 2.
+        self.threads > 0
+            && times.into_iter().all(positive)
+            && self.gap_mm >= 1.
+            && self.gap_mm < 2.
+            && self.starts > 0
+            // The short searches belong to one long one.
+            && (self.starts == 1
+                || self.run_s >= self.cell_s && self.starts as f64 * START_SHARE <= 0.5)
+            && self.share_from > 0.
+            && self.share_from <= 1.
+    }
+
+    /// When short search `i` ends.
+    fn start_end_s(&self, i: usize) -> f64 {
+        START_SHARE * self.cell_s * (i / self.threads + 1) as f64
+    }
+
+    /// When the threads begin to share in a run of this length.
+    fn share_s(&self, run: usize, run_s: f64) -> f64 {
+        run_s * (run as f64 + self.share_from)
     }
 }
 
@@ -1260,9 +1299,20 @@ struct Search<'a> {
     opts: &'a PeriodOptions,
 }
 
+/// A cell: its period and one set.
+type Cell = (f64, Vec<(usize, Pose)>);
+
+/// The cells with the shortest periods, at most `count`.
+fn shortest(cells: Vec<Option<Cell>>, count: usize) -> Vec<Cell> {
+    let mut cells: Vec<_> = cells.into_iter().flatten().collect();
+    cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cells.truncate(count);
+    cells
+}
+
 impl Search<'_> {
     /// The densest cell of one run, by its period.
-    fn cell(&self, seed: u64, clock: Clock, team: &Team) -> Option<(f64, Vec<(usize, Pose)>)> {
+    fn cell(&self, seed: u64, clock: Clock, team: &Team) -> Option<Cell> {
         let (inst, height) = (self.inst, self.inst.w);
         let mut set = Vec::new();
         for (t, piece) in inst.types.iter().enumerate() {
@@ -1280,6 +1330,14 @@ impl Search<'_> {
                 pack.pose[i] = p;
             }
         }
+        let (period, pose) = pack.compress(&clock, Some(team))?;
+        Some((period, pack.kind.into_iter().zip(pose).collect()))
+    }
+
+    /// Go on from a clean cell.
+    fn go_on(&self, (period, set): Cell, seed: u64, clock: Clock, team: &Team) -> Option<Cell> {
+        let free = set.len();
+        let mut pack = Pack::new(self, set, free, true, period, seed);
         let (period, pose) = pack.compress(&clock, Some(team))?;
         Some((period, pack.kind.into_iter().zip(pose).collect()))
     }
@@ -1450,11 +1508,11 @@ fn cut(period: f64, sets: usize, fronts: [f64; 2], m: usize) -> (usize, f64) {
 const MIN_WIDTHS: f64 = 1.2;
 const MIN_SETS: usize = 3;
 
-fn suits(inst: &Instance, shapes: &[Shape]) -> bool {
-    let width = |s: &Shape| s.mbr.w.min(s.mbr.h);
-    let widest = shapes.iter().map(width).fold(0., f64::max);
+pub fn suits(inst: &Instance) -> bool {
+    let sizes: Vec<_> = inst.types.iter().map(shape::size).collect();
+    let widest = sizes.iter().map(|[w, h]| w.min(*h)).fold(0., f64::max);
     inst.n_max() >= MIN_SETS
-        && shapes.iter().all(|s| s.mbr.w.max(s.mbr.h) <= 0.5 * inst.l)
+        && sizes.iter().all(|[w, h]| w.max(*h) <= 0.5 * inst.l)
         && 2. * inst.set_area() / inst.w >= MIN_WIDTHS * widest
 }
 
@@ -1467,7 +1525,7 @@ pub fn find(
     seed: u64,
     clock: Clock,
 ) -> Option<Repeat> {
-    if !suits(inst, shapes) {
+    if !suits(inst) {
         return None;
     }
     let threads = opts.threads;
@@ -1486,21 +1544,35 @@ pub fn find(
     let runs = (opts.cell_s / opts.run_s).round().max(1.) as usize;
     let run_s = opts.cell_s / runs as f64;
     let teams: Vec<_> = (0..runs)
-        .map(|r| Team::new(until(run_s * (r as f64 + ALONE)).end))
+        .map(|r| Team::new(until(opts.share_s(r, run_s)).end))
         .collect();
-    let shorter = |a: &Option<(f64, _)>, b: &Option<(f64, _)>| {
-        let period = |c: &Option<(f64, _)>| c.as_ref().map_or(f64::INFINITY, |c| c.0);
+    let shorter = |a: &Option<Cell>, b: &Option<Cell>| {
+        let period = |c: &Option<Cell>| c.as_ref().map_or(f64::INFINITY, |c| c.0);
         period(a).total_cmp(&period(b))
     };
-    let mut cells: Vec<Option<(f64, Vec<(usize, Pose)>)>> = Vec::new();
+    let mut begun = Vec::new();
+    if opts.starts > 1 {
+        let all = super::parallel(opts.starts * threads, threads, |i| {
+            let end = until(opts.start_end_s(i));
+            search.cell(seed + i as u64, end, &Team::new(clock.end))
+        });
+        begun = shortest(all, threads);
+    }
+    let mut cells: Vec<Option<Cell>> = Vec::new();
     thread::scope(|s| {
-        let (search, teams) = (&search, &teams);
+        let (search, teams, begun) = (&search, &teams, &begun);
         let workers: Vec<_> = (0..threads)
             .map(|t| {
                 s.spawn(move || {
                     let run = |r: usize| {
                         let end = until(run_s * (r + 1) as f64);
-                        search.cell(seed + (r * threads + t) as u64, end, &teams[r])
+                        match begun.get(t) {
+                            Some(cell) => {
+                                search.go_on(cell.clone(), seed + 500 + t as u64, end, &teams[r])
+                            }
+                            // Also if the short searches left too few clean cells.
+                            None => search.cell(seed + (r * threads + t) as u64, end, &teams[r]),
+                        }
                     };
                     (0..runs).map(run).min_by(shorter).flatten()
                 })
@@ -1576,7 +1648,7 @@ impl Repeat {
 mod tests {
     use super::*;
     use crate::{
-        cad::{CadOptions, build::number, shape},
+        cad::{CadOptions, build::number},
         io::parse_instance,
         solve::checked,
     };
@@ -1619,6 +1691,76 @@ mod tests {
         }
         assert!(repeat.strip(most + 1).unwrap().0 > inst.l);
         assert!(repeat.strip(least - 1).is_none());
+    }
+
+    #[test]
+    fn short_starts_lead_to_a_cell_and_the_defaults_leave_them_out() {
+        let old = r#"{"threads":4,"cell_s":82,"run_s":82,"cap_s":18,"keep_s":6,"gap_mm":1.01}"#;
+        let old: PeriodOptions = serde_json::from_str(old).unwrap();
+        assert_eq!((old.starts, old.share_from), (1, 0.4));
+        assert_eq!(old.share_s(0, 82.), 82. * ALONE);
+        assert_eq!(old.share_s(1, 41.), 41. * (1. + ALONE));
+        let new = PeriodOptions {
+            starts: 2,
+            share_from: 0.2,
+            ..old
+        };
+        assert!(new.valid());
+        assert_eq!(new.share_s(0, 82.), 82. * 0.2);
+        let ends = [0, 3, 4, 7].map(|i| new.start_end_s(i));
+        assert!(ends.map(|s| s / 8.2).map(f64::round) == [1., 1., 2., 2.]);
+
+        let cells = [5., 3., 9., 1., 7., 2., 8., 4.].map(|period| Some((period, Vec::new())));
+        let mut cells = cells.to_vec();
+        cells[3] = None;
+        let kept = shortest(cells, 4).iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(kept, [2., 3., 4., 5.]);
+
+        let inst = parse_instance(
+            r#"{"L":3000,"W":400,"pieces":[
+                {"id":"a","quantity":2,"vertices":[[0,0],[190,0],[0,250]]},
+                {"id":"b","quantity":1,"vertices":[[0,0],[120,0],[120,60],[60,60],[60,180],[0,180]]}]}"#,
+        )
+        .unwrap();
+        let shapes = shape::prepare(&inst, &CadOptions::default(), 2);
+        let opts = PeriodOptions {
+            threads: 2,
+            cell_s: 4.,
+            run_s: 4.,
+            cap_s: 1.,
+            ..new
+        };
+        let cancel = AtomicBool::new(false);
+        let begin = Instant::now();
+        let after = |s: f64| Clock {
+            end: begin + Duration::from_secs_f64(s),
+            cancel: &cancel,
+        };
+        let repeat = find(&inst, &shapes, &opts, 1, after(60.)).unwrap();
+        // The short searches are a part of the time for the cells.
+        assert!(begin.elapsed().as_secs_f64() < opts.cell_s + opts.cap_s + 2.);
+        let m = repeat.count(inst.l);
+        let (_, placed) = repeat.strip(m).unwrap();
+        let layout = checked(&inst, number(&inst, &shapes, &placed)).unwrap();
+        assert_eq!(layout.0, m);
+
+        // Going on from a cell never makes it longer.
+        let forms: Vec<_> = shapes.iter().map(Form::new).collect();
+        let search = Search {
+            inst: &inst,
+            shapes: &shapes,
+            forms: &forms,
+            opts: &opts,
+        };
+        let begin = Instant::now();
+        let after = |s: f64| Clock {
+            end: begin + Duration::from_secs_f64(s),
+            cancel: &cancel,
+        };
+        let team = Team::new(after(60.).end);
+        let first = search.cell(1, after(0.5), &team).unwrap();
+        let next = search.go_on(first.clone(), 2, after(1.5), &team).unwrap();
+        assert!(next.0 <= first.0 && next.1.len() == first.1.len());
     }
 
     #[test]
