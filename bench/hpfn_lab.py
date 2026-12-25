@@ -351,9 +351,11 @@ def launcher(exe):
     return [sys.executable, str(exe)] if str(exe).endswith(".py") else [str(exe)]
 
 
-def child_env():
+def child_env(debug=False):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("HPFN_", "RAYON_"))}
     env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    if debug:  # a plan with "debug": true sends tile widths and squeeze steps to stderr.txt
+        env["HPFN_DEBUG"] = "1"
     return env
 
 
@@ -469,7 +471,8 @@ def solve_once(meta, run, file_id, code):
     extra = {} if WINDOWS else dict(start_new_session=True)
     with open(home / "stdout.txt", "wb") as so, open(home / "stderr.txt", "wb") as se:
         t0 = time.perf_counter_ns()
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=so, stderr=se, cwd=home, env=child_env(), **extra)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=so, stderr=se, cwd=home,
+                                env=child_env(meta["plan"].get("debug", False)), **extra)
         try:
             child_cpus = get_cpus(proc.pid)
         except (LabError, OSError):

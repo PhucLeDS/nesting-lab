@@ -74,6 +74,21 @@ fn tile_unit(mode: TileUnit, n_max: usize, items_per_set: usize, max_k: usize) -
     }
 }
 
+/// The two neighbouring set counts whose tiles come closest to `pieces`
+/// pieces, the closer one first. Tiles of k and k + 1 sets add up to every
+/// count from k * (k - 1) on, which must cover the last quarter below `n_max`.
+fn tile_pair(pieces: usize, items_per_set: usize, n_max: usize) -> [usize; 2] {
+    let sets = pieces as f64 / items_per_set.max(1) as f64;
+    let covers = |k: &usize| 4 * k * (k - 1) <= 3 * n_max;
+    let most = (1..).take_while(covers).last().unwrap_or(1);
+    let low = (sets.floor() as usize).clamp(1, most);
+    if sets < low as f64 + 0.5 {
+        [low, low + 1]
+    } else {
+        [low + 1, low]
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Progress {
     pub phase: &'static str,
@@ -117,6 +132,9 @@ pub struct Options {
     pub seed_angles: Option<Angles>,
     #[arg(long, default_value_t = Options::default().max_k)]
     pub max_k: usize,
+    /// Aim tiles at about N pieces instead of 1..=max-k sets. The two closest sizes take turns on all lanes.
+    #[arg(long, value_name = "N")]
+    pub cell_pieces: Option<usize>,
     #[arg(long, default_value_t = Options::default().double)]
     pub double: usize,
     #[arg(long, default_value_t = Options::default().double_secs)]
@@ -173,6 +191,7 @@ impl Default for Options {
             cell_tuning: None,
             seed_angles: None,
             max_k: 4,
+            cell_pieces: None,
             double: 0,
             double_secs: 10.,
             shrink: false,
@@ -1177,7 +1196,11 @@ impl Search<'_> {
         let max_k = self.opts.max_k;
         let n_max = self.inst.n_max();
         let items = self.inst.types.iter().map(|t| t.qty as usize).sum();
-        let unit = tile_unit(self.opts.tile_unit, n_max, items, max_k);
+        let pair = (self.opts.cell_pieces).map(|n| tile_pair(n, items, n_max));
+        let unit = match pair {
+            Some(_) => 1,
+            None => tile_unit(self.opts.tile_unit, n_max, items, max_k),
+        };
         let debug = std::env::var_os("HPFN_DEBUG").is_some();
         if debug {
             eprintln!("hpfn-debug: tile unit={unit} n_max={n_max} items={items}");
@@ -1193,10 +1216,19 @@ impl Search<'_> {
                     .map(move |j| (j, 1000 * round as u64 + j as u64, seed_angles))
             })
             .take(extra);
-        let jobs: Vec<_> = (1..=max_k)
-            .map(|j| (j, 1, cold_angles))
-            .chain(extra_jobs)
-            .collect();
+        let jobs: Vec<_> = match pair {
+            Some(pair) => (0..self.opts.waves() * self.opts.lanes())
+                .map(|i| match (pair[i % 2], 1 + i as u64 / 2) {
+                    (j, 1) => (j, 1, cold_angles),
+                    (j, round) => (j, 1000 * round + j as u64, cold_angles),
+                })
+                .collect(),
+            None => (1..=max_k)
+                .map(|j| (j, 1, cold_angles))
+                .chain(extra_jobs)
+                .collect(),
+        };
+        let repeats = extra > 0 || pair.is_some();
         self.batch(
             jobs.len(),
             false,
@@ -1220,7 +1252,7 @@ impl Search<'_> {
                     placements: strip.placements,
                 };
                 // Replacing in place preserves the first arrival order, including ties.
-                let (width, kept) = if extra > 0
+                let (width, kept) = if repeats
                     && let Some(idx) = cells.weights.iter().position(|&(_, count)| count == k)
                 {
                     let (lo, hi) = extent(&self.inst, &cell);
@@ -1238,6 +1270,7 @@ impl Search<'_> {
                 if debug {
                     let angles = match angles {
                         Angles::Continuous => "continuous".to_owned(),
+                        Angles::Aligned => "aligned".to_owned(),
                         Angles::Discrete(values) => values
                             .iter()
                             .map(f64::to_string)
@@ -4255,6 +4288,55 @@ mod tests {
                 );
                 assert!(Arc::ptr_eq(&job.cancel, &search.cancel));
             }
+        }
+    }
+
+    #[test]
+    fn tile_pairs_aim_at_a_piece_count() {
+        for (items, n_max, expected) in [
+            (9, 35, [6, 5]),
+            (12, 30, [5, 4]),
+            (15, 25, [4, 3]),
+            (21, 22, [3, 2]),
+            (26, 20, [2, 3]),
+            (31, 16, [2, 1]),
+            (40, 9, [1, 2]),
+            (60, 8, [1, 2]),
+            // Few sets fit, so the tiles stay small.
+            (12, 11, [4, 3]),
+            (5, 8, [4, 3]),
+            (5, 1, [2, 1]),
+        ] {
+            let pair = tile_pair(56, items, n_max);
+            assert_eq!(pair, expected, "{items} pieces, {n_max} sets");
+        }
+    }
+
+    #[test]
+    fn cell_pieces_fills_every_lane_with_two_sizes() {
+        static JOBS: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
+        let mut inst = rectangles();
+        (inst.l, inst.w) = (6000., 1500.);
+        inst.types[0].qty = 31;
+        let round = |r: u64| [(1, 1000 * r + 1), (2, 1000 * r + 2)];
+        for (threads, lane_workers, rounds) in [(5, 1, 2), (8, 2, 3)] {
+            let opts = Options {
+                threads,
+                lane_workers,
+                cell_pieces: Some(56),
+                ..Default::default()
+            };
+            let mut search = double_search(&inst, &opts, |_, job| {
+                JOBS.lock().unwrap().push((job.n_sets, job.seed));
+                Err("record only".into())
+            });
+            search.cells().unwrap();
+            let mut jobs = std::mem::take(&mut *JOBS.lock().unwrap());
+            let mut expected = vec![(1, 1), (2, 1)];
+            expected.extend((2..=rounds).flat_map(round));
+            jobs.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(jobs, expected, "{threads} threads");
         }
     }
 

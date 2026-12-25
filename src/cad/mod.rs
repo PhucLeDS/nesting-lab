@@ -5,6 +5,7 @@ pub mod anneal;
 pub mod build;
 pub mod grid;
 pub mod pattern;
+pub mod period;
 pub mod relax;
 pub mod shape;
 

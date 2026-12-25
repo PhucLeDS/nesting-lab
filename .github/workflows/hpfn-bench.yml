@@ -8,6 +8,9 @@ on:
         description: Smoke test first, then the full study
         type: choice
         options:
+          - plan_dot3_4cpu
+          - plan_dela_4cpu
+          - plan_nghiemthu_4cpu
           - plan_full1000_smoke_4cpu
           - plan_full1000_4cpu
           - plan_w2_smoke_4cpu

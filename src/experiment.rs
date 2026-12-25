@@ -6,12 +6,13 @@ use crate::{
     cad::{
         Axis, CadOptions, Clock,
         anneal::{AnnealOptions, Lane, Method, TemperingOptions},
-        build::{Builder, Kit, Ladder, RowOptions, Shift, Strip},
+        build::{Builder, Kit, Ladder, RowOptions, Shift, Strip, number},
+        period::{self, PeriodOptions},
         relax::RelaxOptions,
         shape::{self, Shape},
     },
     engine::{self, Tuning, parse_angles, solve_strip},
-    geom::rotate,
+    geom::{Bounds, rotate},
     io::{emit, read_instance},
     repair,
     solve::{
@@ -42,10 +43,17 @@ const STOP_RESERVE_S: f64 = 1.5;
 const MIN_REBUILD_LEFT_S: f64 = 5.;
 /// Leave the solver's layout alone when it ends with less time than this.
 const MIN_SPARE_S: f64 = 20.;
+/// A search for a repeating cell shorter than this is not worth its time.
+const MIN_CELL_S: f64 = 4.;
+/// Strips of a repeating cell that are kept beyond the longest that fits.
+const MORE_SETS: usize = 3;
 /// A Sparrow result must be this much shorter to replace its strip.
 const MIN_GAIN_MM: f64 = 1.;
 /// Small rotations for checkers that misjudge exactly parallel edges.
 const NUDGE_ANGLES: [f64; 2] = [1e-8, 1e-7];
+/// For `final_nudge`, the largest that keeps every set. Tiles are 1.01 mm apart
+/// and allow the first. Squeezed sheets have about 0.002 mm to spare.
+const FINAL_ANGLES: [f64; 4] = [3e-6, 1e-6, 3e-7, 1e-7];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -53,6 +61,8 @@ pub enum Source {
     Hpfn,
     Cad,
     Both,
+    /// A repeating cell. HPFN tiles only if there is none.
+    Period,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -75,6 +85,8 @@ pub enum SpareTime {
     #[default]
     Off,
     Cad,
+    /// Search a repeating cell.
+    Period,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -106,6 +118,9 @@ pub struct HpfnRules {
     pub max_k: usize,
     pub tile_unit: String,
     pub cell_angles: String,
+    /// Only in plans from the third study on.
+    #[serde(default)]
+    pub cell_pieces: Option<usize>,
     pub stall_s: f64,
     pub double: usize,
     pub double_s: f64,
@@ -167,6 +182,8 @@ pub struct Config {
     pub cad_axes: Vec<Axis>,
     #[serde(default)]
     pub cell_tuning: CellTuning,
+    #[serde(default)]
+    pub final_nudge: bool,
     pub spare: Option<SpareRules>,
     pub cell_tuned: Option<Tuning>,
     #[serde(default)]
@@ -174,6 +191,7 @@ pub struct Config {
     pub portfolio: Option<Portfolio>,
     pub relax: Option<RelaxOptions>,
     pub tempering: Option<TemperingOptions>,
+    pub period: Option<PeriodOptions>,
 }
 
 fn along_the_sheet() -> Vec<Axis> {
@@ -191,7 +209,18 @@ impl Config {
     fn check(&self) -> Result<(), String> {
         use Finish::*;
         let spare = self.spare_time == SpareTime::Cad;
-        let cad = self.source != Source::Hpfn || spare;
+        let cad = matches!(self.source, Source::Cad | Source::Both) || spare;
+        if self.repeats() {
+            if !self.period.as_ref().is_some_and(PeriodOptions::valid) {
+                return Err("a repeating cell needs valid period settings".into());
+            }
+            if self.finish != [Squeeze] {
+                return Err("a repeating cell needs the plain squeeze finish".into());
+            }
+            if self.source != Source::Hpfn && self.spare_time != SpareTime::Off {
+                return Err("spare_time needs the hpfn source".into());
+            }
+        }
         let known: [&[Finish]; 7] = [
             &[],
             &[Squeeze],
@@ -339,6 +368,11 @@ impl Config {
         self.options().map(drop)
     }
 
+    /// Does this config search a repeating cell?
+    fn repeats(&self) -> bool {
+        self.source == Source::Period || self.spare_time == SpareTime::Period
+    }
+
     fn has(&self, finish: Finish) -> bool {
         self.finish.contains(&finish)
     }
@@ -396,6 +430,7 @@ impl Config {
                 CellTuning::TunedEps => self.cell_tuned,
             },
             max_k: h.max_k,
+            cell_pieces: h.cell_pieces,
             double: h.double,
             double_secs: h.double_s,
             shrink: h.shrink,
@@ -412,13 +447,13 @@ impl Config {
 
     /// The unchanged solver: HPFN strips and squeeze only.
     fn is_plain(&self) -> bool {
-        self.source == Source::Hpfn && self.finish == [Finish::Squeeze]
+        self.source == Source::Hpfn && self.finish == [Finish::Squeeze] && !self.repeats()
     }
 
     /// What `run_with` gets, and where the parts of this file join in.
     fn plan(&self) -> Result<(Options, After), String> {
         let mut opts = self.options()?;
-        if self.is_plain() || self.spare_time == SpareTime::Cad {
+        if self.is_plain() || self.spare_time != SpareTime::Off {
             return Ok((opts, After::Squeeze));
         }
         // Skip the phases of `run_with`. The step calls what it needs.
@@ -448,6 +483,21 @@ pub struct AttemptStat {
     pub secs: f64,
 }
 
+/// The repeating cell that a run found.
+#[derive(Clone, Debug, Serialize)]
+pub struct PeriodStat {
+    pub period_mm: f64,
+    /// Share of the cloth used by the cell.
+    pub density: f64,
+    /// Length that each kind of sheet end takes beyond its share of the cell.
+    pub ends_mm: [f64; 2],
+    /// Sets of the longest strip that fits without any squeeze.
+    pub n: usize,
+    /// Start and end of the search, from the start of the program.
+    pub from_s: f64,
+    pub until_s: f64,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Stats {
     pub code: String,
@@ -467,6 +517,8 @@ pub struct Stats {
     pub builder_runs: u64,
     pub sparrow_calls: u64,
     pub stop_reason: &'static str,
+    /// One entry per search for a repeating cell that found one.
+    pub period: Vec<PeriodStat>,
 }
 
 /// Solve one instance. `start` is the process start: every limit counts from it.
@@ -497,6 +549,8 @@ pub fn solve(inst: &Instance, cfg: &Config, start: Instant) -> Result<(Solution,
                 shapes: None,
                 cad: Vec::new(),
                 tiled: BTreeMap::new(),
+                repeated: BTreeMap::new(),
+                tried: Vec::new(),
                 seed: cfg.seed,
                 stats: &mut stats,
             };
@@ -528,7 +582,9 @@ pub fn solve(inst: &Instance, cfg: &Config, start: Instant) -> Result<(Solution,
     stats.n = final_n;
     stats.best_s = best_ms as f64 / 1000.;
     stats.sparrow_calls = engine::sparrow_calls();
-    let solution = if cfg.is_plain() {
+    let solution = if cfg.final_nudge {
+        nudge(inst, solution, final_n)
+    } else if cfg.is_plain() {
         solution
     } else {
         avoid_parallel_edges(inst, solution, final_n)
@@ -576,6 +632,10 @@ struct Run<'a, 'o> {
     cad: Vec<(Kit, Ladder)>,
     /// HPFN strips by set count. `None` means there is no usable one.
     tiled: BTreeMap<usize, Option<Arc<Strip>>>,
+    /// The shortest strip per set count of all repeating cells.
+    repeated: BTreeMap<usize, Arc<Strip>>,
+    /// Strips that had a full squeeze.
+    tried: Vec<Arc<Strip>>,
     seed: u64,
     stats: &'a mut Stats,
 }
@@ -622,6 +682,9 @@ impl Run<'_, '_> {
         for strip in self.strips(next) {
             let tried = self.ratio(&strip) <= self.cfg.hpfn.squeeze_max;
             strip.squeezed.store(tried, Ordering::Relaxed);
+            if tried && self.cfg.repeats() {
+                self.tried.push(strip);
+            }
         }
         true
     }
@@ -638,6 +701,16 @@ impl Run<'_, '_> {
                     cancel: &cancel,
                 };
                 self.cad = construct(&self.search.inst, cfg, threads, self.best, clock);
+            }
+            Source::Hpfn if cfg.spare_time == SpareTime::Period => {
+                self.repeat();
+            }
+            Source::Period => {
+                let before = self.best.n();
+                self.repeat();
+                if self.best.n() == before {
+                    self.tile();
+                }
             }
             Source::Hpfn => self.tile(),
             Source::Cad => {
@@ -703,6 +776,70 @@ impl Run<'_, '_> {
         self.best.mark("cells_end");
     }
 
+    /// Search a repeating cell and offer the longest strip of it that fits. False
+    /// if there is no time for that, or no cell.
+    fn repeat(&mut self) -> bool {
+        let Some(mut opts) = self.cfg.period.clone() else {
+            return false;
+        };
+        // Shorten every step alike if less time is left than planned.
+        let planned = opts.cell_s + opts.cap_s + opts.keep_s;
+        let share = (self.left(self.search.stop) / planned).min(1.);
+        if share * opts.cell_s < MIN_CELL_S {
+            return false;
+        }
+        opts.cell_s *= share;
+        opts.cap_s *= share;
+        let inst = self.search.inst.clone();
+        let shapes = match &self.shapes {
+            Some(shapes) => shapes.clone(),
+            None => Arc::new(shape::prepare(&inst, &self.cfg.cad, opts.threads)),
+        };
+        self.shapes = Some(shapes.clone());
+        let cancel = self.search.cancel.clone();
+        let clock = Clock {
+            end: self.search.stop,
+            cancel: &cancel,
+        };
+        let seed = self.next_seed();
+        let from_s = self.start.elapsed().as_secs_f64();
+        let search = || period::find(&inst, &shapes, &opts, seed, clock);
+        let found = catch_unwind(AssertUnwindSafe(search)).unwrap_or_else(|_| {
+            eprintln!("hpfn: the search for a repeating cell panicked");
+            None
+        });
+        self.best.mark("period_end");
+        let Some(repeat) = found else {
+            return false;
+        };
+        let fit = repeat.count(inst.l);
+        self.stats.period.push(PeriodStat {
+            period_mm: repeat.period(),
+            density: 2. * inst.set_area() / (repeat.period() * inst.w),
+            ends_mm: repeat.extra(),
+            n: fit,
+            from_s,
+            until_s: self.start.elapsed().as_secs_f64(),
+        });
+        // Keep the shortest strip of every count that may still be of use.
+        let first = (self.best.n() + 1).max(fit.saturating_sub(1));
+        for m in first..=(fit + MORE_SETS).min(inst.n_max()) {
+            let old = self.repeated.get(&m).map_or(f64::INFINITY, |old| old.len);
+            if let Some((len, placed)) = repeat.strip(m).filter(|strip| strip.0 < old) {
+                let sol = number(&inst, &shapes, &placed);
+                let strip = Strip::new(m, Axis::X, "period", len, sol);
+                self.repeated.insert(m, Arc::new(strip));
+            }
+        }
+        let fits = |strip: &&Arc<Strip>| strip.len <= inst.l;
+        for strip in self.repeated.values().rev().filter(fits) {
+            if offer_strip(&inst, self.best, strip) {
+                break;
+            }
+        }
+        true
+    }
+
     /// Missing length along the axis of the strip.
     fn excess(&self, strip: &Strip) -> f64 {
         strip.len - strip.axis.length(&self.search.inst)
@@ -723,6 +860,7 @@ impl Run<'_, '_> {
             found.extend(self.tiled[&m].clone());
         }
         found.extend(self.cad.iter().filter_map(|(_, ladder)| ladder.get(m)));
+        found.extend(self.repeated.get(&m).cloned());
         let share = |s: &Strip| s.len / s.axis.length(&self.search.inst);
         found.sort_by(|a, b| share(a).total_cmp(&share(b)));
         found
@@ -748,6 +886,14 @@ impl Run<'_, '_> {
             self.compact();
         }
         self.squeeze_last();
+        // Use what time is left for another cell.
+        while cfg.repeats()
+            && self.best.n() < self.search.inst.n_max()
+            && self.left(self.search.stop) >= MIN_SPARE_S
+            && self.repeat()
+        {
+            self.squeeze_last();
+        }
         self.best.mark("squeeze_end");
         // Only the last target matters: earlier misses were overcome.
         let next = self.best.n() + 1;
@@ -762,6 +908,8 @@ impl Run<'_, '_> {
 
     fn close(&mut self) {
         let mut strips: Vec<_> = self.tiled.values().flatten().cloned().collect();
+        let next = self.repeated.range(self.best.n()..);
+        strips.extend(next.map(|(_, strip)| strip.clone()).take(2));
         for (_, ladder) in &self.cad {
             strips.extend(ladder.strips());
             self.stats.builder_runs += ladder.runs();
@@ -872,20 +1020,20 @@ impl Run<'_, '_> {
     /// The squeeze has no random part, so no strip is worth a second full run.
     fn squeeze_last(&mut self) {
         let end = self.search.stop;
-        let mut tried: Vec<Arc<Strip>> = Vec::new();
         while self.left(end) > 0. {
             let m = self.best.n() + 1;
             let max = self.cfg.hpfn.squeeze_max;
             let strips = self.strips(m);
             let next = strips
                 .iter()
-                .filter(|s| self.ratio(s) <= max && !tried.iter().any(|t| Arc::ptr_eq(s, t)))
+                .filter(|s| self.ratio(s) <= max && !self.tried.iter().any(|t| Arc::ptr_eq(s, t)))
                 .min_by_key(|s| s.squeezed.load(Ordering::Relaxed));
             let Some(strip) = next.filter(|_| m <= self.search.inst.n_max()) else {
                 break;
             };
-            tried.push(strip.clone());
-            self.squeeze(strip, self.cfg.hpfn.squeeze_s, end);
+            let strip = strip.clone();
+            self.tried.push(strip.clone());
+            self.squeeze(&strip, self.cfg.hpfn.squeeze_s, end);
         }
     }
 
@@ -1143,13 +1291,78 @@ fn avoid_parallel_edges(inst: &Instance, sol: Solution, n: usize) -> Solution {
     sol
 }
 
+/// A precaution, not a contest rule. The organizers' page, which is only a demo,
+/// counted 26 violations and 0 sets on a valid sheet with exactly parallel edges
+/// and gaps of at least 1.02 mm: still 26 after turns of up to 1e-8 rad, 3 after
+/// 1e-7 and none after 1e-6 (2026-12-24). Turn every piece, whatever our own
+/// check says, unless that costs a set.
+fn nudge(inst: &Instance, sol: Solution, n: usize) -> Solution {
+    let turns = spread(inst, &sol);
+    for angle in FINAL_ANGLES {
+        let turned = turn_each(inst, &sol, |i| angle * turns[i]);
+        if let Ok((count, turned)) = checked(inst, turned)
+            && count == n
+        {
+            return turned;
+        }
+    }
+    sol
+}
+
+/// One number in -1..1 per piece. Pieces less than 20 mm apart get numbers at
+/// least 0.1 apart where 40 draws allow it. A regular sequence would not do:
+/// it can repeat with the period of the tiles.
+fn spread(inst: &Instance, sol: &Solution) -> Vec<f64> {
+    let mut state = 1u64;
+    let mut draw = || {
+        // SplitMix64
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) as f64 / u64::MAX as f64 * 2. - 1.
+    };
+    let mut boxes: Vec<Bounds> = Vec::with_capacity(sol.placements.len());
+    let mut turns: Vec<f64> = Vec::with_capacity(sol.placements.len());
+    for (i, p) in sol.placements.iter().enumerate() {
+        let b = bounds(inst, p);
+        let here = Bounds {
+            lo: [b.lo[0] + p.tx, b.lo[1] + p.ty],
+            hi: [b.hi[0] + p.tx, b.hi[1] + p.ty],
+        };
+        // Tiles are stored one after the other, so older pieces are far away.
+        let near: Vec<f64> = (i.saturating_sub(3000)..i)
+            .filter(|&j| here.distance2(boxes[j]) < 400.)
+            .map(|j| turns[j])
+            .collect();
+        let mut best = (-1., 0.);
+        for _ in 0..40 {
+            let turn = draw();
+            let room = near.iter().map(|t| (turn - t).abs()).fold(2., f64::min);
+            if room > best.0 {
+                best = (room, turn);
+            }
+            if room >= 0.1 {
+                break;
+            }
+        }
+        boxes.push(here);
+        turns.push(best.1);
+    }
+    turns
+}
+
 /// Turn piece `i` about its centroid by a different angle near `angle` and
 /// move it back inside when a corner leaves the sheet.
 pub fn turn_pieces(inst: &Instance, sol: &Solution, angle: f64) -> Solution {
     let count = sol.placements.len() as f64;
+    turn_each(inst, sol, |i| angle * (0.5 + (i + 1) as f64 / (count + 1.)))
+}
+
+fn turn_each(inst: &Instance, sol: &Solution, turn: impl Fn(usize) -> f64) -> Solution {
     let placements = sol.placements.iter().enumerate().map(|(i, p)| {
         let center = shape::center(&inst.types[p.type_idx]);
-        let theta = p.theta + angle * (0.5 + (i + 1) as f64 / (count + 1.));
+        let theta = p.theta + turn(i);
         let [x, y] = rotate(center, p.theta.sin_cos());
         let [u, v] = rotate(center, theta.sin_cos());
         let mut p = Placement {
@@ -1226,6 +1439,23 @@ mod tests {
     }
 
     #[test]
+    fn nudge_turns_neighbours_apart_and_keeps_every_set() {
+        let (inst, strip) = squares(&[1.5; 8]);
+        let turned = nudge(&inst, strip.sol.clone(), strip.m);
+        assert_eq!(checked(&inst, turned.clone()).unwrap().0, strip.m);
+        let turns: Vec<f64> = turned.placements.iter().map(|p| p.theta).collect();
+        assert_eq!(turns.len(), strip.m);
+        assert!(turns.iter().all(|t| *t != 0. && t.abs() <= 3e-6));
+        // Two rows: piece `i` faces `i + 1` in its column and `i + 2` in its row.
+        for (i, t) in turns.iter().enumerate() {
+            let mates = [(i % 2 == 0).then_some(i + 1), Some(i + 2)];
+            for mate in mates.into_iter().flatten().filter(|&j| j < turns.len()) {
+                assert!((t - turns[mate]).abs() >= 2.9e-7, "{i} and {mate}");
+            }
+        }
+    }
+
+    #[test]
     fn every_thread_count_comes_from_the_config() {
         for (plan, threads, workers) in [
             (include_str!("../tests/experiment_configs.json"), 8, 2),
@@ -1272,6 +1502,52 @@ mod tests {
             let (opts, after) = config(code).plan().unwrap();
             assert_eq!((opts.strategy, after), (Strategy::A, After::Shelf));
         }
+    }
+
+    #[test]
+    fn a_repeating_cell_follows_the_plain_solver_or_stands_alone() {
+        let plain = config("HE").plan().unwrap();
+        let mut cfg = config("HE");
+        cfg.spare_time = SpareTime::Period;
+        assert!(cfg.check().is_err(), "no settings");
+        cfg.period = Some(PeriodOptions::default());
+        cfg.check().unwrap();
+        assert!(!cfg.is_plain());
+        assert_eq!(format!("{:?}", cfg.plan().unwrap()), format!("{plain:?}"));
+
+        cfg.source = Source::Period;
+        assert!(cfg.check().is_err(), "both at once");
+        cfg.spare_time = SpareTime::Off;
+        cfg.check().unwrap();
+        let (opts, after) = cfg.plan().unwrap();
+        assert_eq!((opts.strategy, after), (Strategy::A, After::Shelf));
+        cfg.finish.push(Finish::Anneal);
+        assert!(cfg.check().is_err(), "a heavy finish");
+    }
+
+    #[test]
+    fn a_run_on_repeating_cells_ends_in_a_checked_layout() {
+        let inst = parse_instance(
+            r#"{"L":2000,"W":400,"pieces":[{"id":"a","quantity":2,"vertices":[[0,0],[190,0],[0,250]]}]}"#,
+        )
+        .unwrap();
+        let mut cfg = config("HE");
+        cfg.source = Source::Period;
+        cfg.period = Some(PeriodOptions {
+            threads: 2,
+            cell_s: 5.,
+            run_s: 5.,
+            cap_s: 1.,
+            keep_s: 3.,
+            ..Default::default()
+        });
+        (cfg.deadline_s, cfg.stop_s, cfg.repair_until_s) = (14.5, 13., 13.);
+        cfg.check().unwrap();
+        let (sol, stats) = solve(&inst, &cfg, Instant::now()).unwrap();
+        assert_eq!(checked(&inst, sol).unwrap().0, stats.n);
+        let cell = &stats.period[0];
+        assert!(cell.n > 0 && stats.n >= cell.n && stats.n >= stats.n_shelf);
+        assert!(cell.density > 0.5 && cell.density < 1.);
     }
 
     /// The combined codes get the tiles of HT or HE and all else from their base.

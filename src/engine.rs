@@ -75,11 +75,17 @@ pub enum Angles {
     Continuous,
     /// Allowed rotations in degrees, without reflections.
     Discrete(Vec<f64>),
+    /// The four right angles, and the four that put the smallest rectangle
+    /// around the piece on the axes. Each piece type has its own list.
+    Aligned,
 }
 
 pub fn parse_angles(value: &str) -> Result<Angles, String> {
     if value == "continuous" {
         return Ok(Angles::Continuous);
+    }
+    if value == "aligned" {
+        return Ok(Angles::Aligned);
     }
     value
         .split(',')
@@ -332,6 +338,32 @@ fn circle_edges_enclose_the_disk_after_f32_conversion() {
     }
 }
 
+/// Degrees for `Angles::Aligned`. One angle is enough for a circle.
+fn aligned_angles(piece: &PieceType) -> Vec<f32> {
+    if piece.radius.is_some() {
+        return vec![0.];
+    }
+    let hull = geom::convex_hull(&piece.verts);
+    let area = |angle: f64| {
+        let rot = angle.sin_cos();
+        let [x, y] = Bounds::of(hull.iter().map(|&v| rotate(v, rot))).size();
+        x * y
+    };
+    // A side of the hull lies on a side of the smallest rectangle.
+    let turn = geom::edges(&hull)
+        .map(|(a, b)| -(b[1] - a[1]).atan2(b[0] - a[0]))
+        .min_by(|&a, &b| area(a).total_cmp(&area(b)))
+        .unwrap_or(0.)
+        .to_degrees()
+        .rem_euclid(90.);
+    let mut angles = vec![0., 90., 180., 270.];
+    // Skip a rectangle that is on the axes already.
+    if turn.min(90. - turn) > 0.01 {
+        angles.extend([0., 90., 180., 270.].map(|a| a + turn));
+    }
+    angles.into_iter().map(|a: f64| a as f32).collect()
+}
+
 const EDGE: f64 = 0.005;
 
 // jagua-rs 2.0.0 src/io/import.rs:48-54,88 inflates each piece by sep/2.
@@ -343,10 +375,13 @@ fn shift(job: &StripJob) -> f64 {
 }
 
 fn external(inst: &Instance, job: &StripJob) -> ExtSPInstance {
-    let rotation = match &job.angles {
+    let rotation = |piece: &PieceType| match &job.angles {
         Angles::Continuous => ExtRotation::Continuous {},
         Angles::Discrete(a) => ExtRotation::Discrete {
             angles: a.iter().map(|&x| x as f32).collect(),
+        },
+        Angles::Aligned => ExtRotation::Discrete {
+            angles: aligned_angles(piece),
         },
     };
     let items = inst
@@ -358,7 +393,7 @@ fn external(inst: &Instance, job: &StripJob) -> ExtSPInstance {
             base: ExtItem {
                 id: id as u64,
                 orientation: ExtOrientation {
-                    rotation: rotation.clone(),
+                    rotation: rotation(t),
                     reflection_axes: vec![],
                 },
                 shape: ExtShape::SimplePolygon(polygon(t)),
@@ -1150,9 +1185,35 @@ mod tests {
             parse_angles("0, 90,180,270"),
             Ok(Angles::Discrete(vec![0., 90., 180., 270.]))
         );
+        assert_eq!(parse_angles("aligned"), Ok(Angles::Aligned));
         for value in ["", "0,,90", "0,  ", "x", "0,NaN", "inf"] {
             assert!(parse_angles(value).is_err(), "{value:?}");
         }
+    }
+
+    #[test]
+    fn aligned_angles_lay_a_tilted_rectangle_on_the_axes() {
+        let mut piece = sheet(None).types.remove(0);
+        let tilted = |degrees: f64| {
+            let rot = degrees.to_radians().sin_cos();
+            [[0., 0.], [300., 0.], [300., 80.], [0., 80.]].map(|v| rotate(v, rot))
+        };
+        piece.verts = tilted(0.).to_vec();
+        assert_eq!(aligned_angles(&piece), [0., 90., 180., 270.]);
+        for degrees in [7., -7., 33., 80.] {
+            piece.verts = tilted(degrees).to_vec();
+            let angles = aligned_angles(&piece);
+            assert_eq!(angles.len(), 8);
+            assert_eq!(angles[..4], [0., 90., 180., 270.]);
+            for angle in &angles[4..] {
+                let rot = f64::from(*angle).to_radians().sin_cos();
+                let mut size = Bounds::of(piece.verts.iter().map(|&v| rotate(v, rot))).size();
+                size.sort_by(f64::total_cmp);
+                assert!((size[0] - 80.).abs() < 1e-3 && (size[1] - 300.).abs() < 1e-3);
+            }
+        }
+        piece.radius = Some(5.);
+        assert_eq!(aligned_angles(&piece), [0.]);
     }
 
     fn sheet(radius: Option<f64>) -> Instance {
