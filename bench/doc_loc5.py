@@ -143,11 +143,11 @@ def selftest():
     need("| T: cắt ở cột trống | +4.00 |" in text and "| D: cắt hai bên | +0.00 |" in text, "a pair is no effect of a third key")
 
     # Both seeds: the mean of them, with the sets of seed 42 for both.
-    both = {42: make(dict(D=6)), 43: make(dict(D=2), n=16)}
+    both = {42: make(dict(D=6)), 7042: make(dict(D=2), n=16)}
     keep, text = read(files, both)
-    need("| D: cắt hai bên | +4.00 |" in text and "seed 42 và 43." in text and "cả 56 lượt" in text, "mean of two seeds")
-    need("| KT | 5420.0 |" in text and read(files, {43: both[43]})[1].count("| KT | 5140.0 |") == 1, "sets of seed 42")
-    need("m lấy theo KT của seed 43" in read(files, {43: both[43]})[1], "only the second plan")
+    need("| D: cắt hai bên | +4.00 |" in text and "seed 42 và 7042." in text and "cả 56 lượt" in text, "mean of two seeds")
+    need("| KT | 5420.0 |" in text and read(files, {7042: both[7042]})[1].count("| KT | 5140.0 |") == 1, "sets of seed 42")
+    need("m lấy theo KT của seed 7042" in read(files, {7042: both[7042]})[1], "only the second plan")
 
     slow = dict(stats=dict(period=[dict(period_mm=601, density=0.87, ends_mm=[10.0, 30.0], n=17)]))
     text = read(files, {42: make({}, KT0=slow, GT=slow)})[1]

@@ -57,7 +57,7 @@ jobs:
         env:
           HPFN_KEY: ${{ secrets.HPFN_KEY }}
         run: bash bench/crypt.sh open bench/data.enc "$RUNNER_TEMP/data"
-      # hpfn_new is built with a profile of code KT, hpfn_plain from the same source without one.
+      # hpfn_new is built with a profile of codes KT and GT, hpfn_plain from the same source without one.
       - name: Build the binaries
         id: build
         env:

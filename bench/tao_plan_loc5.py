@@ -3,7 +3,8 @@
 
     python bench/tao_plan_loc5.py
 
-plan_loc5a_4cpu.json  seed 42, plan_loc5b_4cpu.json  seed 43. Hai plan chỉ khác seed.
+plan_loc5a_4cpu.json  seed 42, plan_loc5b_4cpu.json  seed 7042. Hai plan chỉ khác seed.
+Luồng t dùng seed + t, nên hai seed phải cách xa nhau.
 16 mã lọc là nửa phân số của 5 khóa D, T, L, N, H: đúng các tổ hợp có số khóa chẵn, nên tác dụng của mỗi khóa
 và của mỗi cặp khóa đều tách ra được. Không thêm bớt mã trong danh sách này.
 """
@@ -22,7 +23,7 @@ KEYS = {
 }
 SIXTEEN = ["KT", "KNH", "KLH", "KLN", "KTH", "KTN", "KTL", "KTLNH",
            "KDH", "KDN", "KDL", "KDLNH", "KDT", "KDTNH", "KDTLH", "KDTLN"]
-SEEDS = {"plan_loc5a_4cpu.json": 42, "plan_loc5b_4cpu.json": 43}
+SEEDS = {"plan_loc5a_4cpu.json": 42, "plan_loc5b_4cpu.json": 7042}
 
 
 def read(name):

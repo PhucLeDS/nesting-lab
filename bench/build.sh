@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Usage: build.sh SOURCE_DIR OUTPUT_FILE [DATA_DIR]
 # One place for the build settings, so all binaries are always built the same way.
-# With DATA_DIR the program is built twice: code KT runs on four of its inputs, and the
-# second build uses the profile of these runs. Any failure on the way stops the script.
+# With DATA_DIR the program is built twice: codes KT and GT run on a few of its inputs, and
+# the second build uses the profile of these runs. GT is there for the search for tiles, which
+# KT never runs. Any failure on the way stops the script.
 set -euo pipefail
 
 # The contest build chosen in plan section 10.1: Sparrow's SIMD code needs nightly.
@@ -10,7 +11,7 @@ set -euo pipefail
 TOOLCHAIN="nightly-2026-12-16"                          # rustc 1.102.0-nightly (2c3183f9c)
 BUILD_ARGS="--locked --release --features simd -p hpfn --bin hpfn"
 FLAGS="-C target-cpu=x86-64-v3"                         # AVX2 and FMA, as in Cargo.toml
-PROFILE_FILES="000045 000417 000133 000434"
+PROFILE_RUNS="KT/000045 KT/000417 KT/000133 KT/000434 GT/000045 GT/000434"
 
 [ "$TOOLCHAIN" != SET_ME ] || { echo "Set TOOLCHAIN in bench/build.sh first"; exit 1; }
 here=$(dirname "$(realpath "$0")")
@@ -30,25 +31,27 @@ else
   rustup component add llvm-tools --toolchain "$TOOLCHAIN"
   host=$(rustc "+$TOOLCHAIN" -vV | sed -n 's/^host: //p')
   profdata="$(rustc "+$TOOLCHAIN" --print sysroot)/lib/rustlib/$host/bin/llvm-profdata"
-  python3 - "$here" "$runs/kt.json" <<'EOF'
+  python3 - "$here" "$runs" <<'EOF'
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import hpfn_lab
 plan = hpfn_lab.load_plan(sys.argv[1] + "/plan_loc5a_4cpu.json")
-code = next(c for c in plan["codes"] if c["id"] == "KT")
-hpfn_lab.write_json(hpfn_lab.Path(sys.argv[2]), hpfn_lab.resolved(plan, code))
+for code in plan["codes"]:
+    if code["id"] in ("KT", "GT"):
+        hpfn_lab.write_json(hpfn_lab.Path(sys.argv[2]) / (code["id"] + ".json"), hpfn_lab.resolved(plan, code))
 EOF
   cd "$src"; build "-Cprofile-generate=$pgo/build"      # build scripts leave their profiles there
-  for f in $PROFILE_FILES; do
+  for run in $PROFILE_RUNS; do
+    code=${run%/*}; f=${run#*/}
     # Messages of the solver stay out of the log, as they may show parts of an input.
     LLVM_PROFILE_FILE="$pgo/run/%p_%m.profraw" target-bench/release/hpfn experiment "$data/set_$f.json" \
-      -o "$runs/out.json" --config "$runs/kt.json" --stats "$runs/stats.json" > "$runs/log.txt" 2>&1 ||
-      { echo "profile run of KT failed on $f"; exit 1; }
-    echo "profile run of KT done on $f"
+      -o "$runs/out.json" --config "$runs/$code.json" --stats "$runs/stats.json" > "$runs/log.txt" 2>&1 ||
+      { echo "profile run of $code failed on $f"; exit 1; }
+    echo "profile run of $code done on $f"
   done
-  "$profdata" merge -o "$pgo/kt.profdata" "$pgo"/run/*.profraw
-  "$profdata" show "$pgo/kt.profdata"
-  build "-Cprofile-use=$pgo/kt.profdata"
+  "$profdata" merge -o "$pgo/all.profdata" "$pgo"/run/*.profraw
+  "$profdata" show "$pgo/all.profdata"
+  build "-Cprofile-use=$pgo/all.profdata"
 fi
 cp target-bench/release/hpfn "$out"
 rustc "+$TOOLCHAIN" -Vv

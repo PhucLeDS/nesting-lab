@@ -433,7 +433,7 @@ fn codes_of_the_fifth_study_differ_only_in_their_keys() {
         (&json!("plain"), &codes[0]["config"])
     );
     assert_eq!(plans[0]["common_config"]["seed"], json!(42));
-    assert_eq!(plans[1]["common_config"]["seed"], json!(43));
+    assert_eq!(plans[1]["common_config"]["seed"], json!(7042));
     plans[1]["common_config"]["seed"] = json!(42);
     assert_eq!(plans[0], plans[1]);
 

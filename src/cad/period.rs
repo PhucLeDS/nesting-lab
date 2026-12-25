@@ -57,9 +57,10 @@ const ALONE: f64 = 0.4;
 /// Share of `cell_s` that each of the short searches before the long one gets.
 const START_SHARE: f64 = 0.1;
 /// Columns of one period in which the empty cloth is measured, and how many of
-/// the emptiest ones a cut may take.
+/// the emptiest ones a cut may take. A column and its half-turned copy are
+/// equally empty, so these are half as many places.
 const COLUMNS: usize = 48;
-const EMPTIEST: usize = 5;
+const EMPTIEST: usize = 10;
 /// Grid for the holes of a cell, how many of the largest may be refilled, and
 /// how many of the closest pieces are taken out for that.
 const HOLE_GRID_MM: f64 = 10.;
@@ -68,7 +69,7 @@ const TAKEN: [usize; 2] = [3, 6];
 /// Pieces below this share of the largest area are small. Without them a cell
 /// gets no shorter than the whole set would be at this density.
 const SMALL: f64 = 0.1;
-const DENSE: f64 = 0.9;
+const DENSE: f64 = 0.86;
 /// More room for a cell that did not get clean: from a random start, and from
 /// one that is almost there.
 const GROW: [f64; 2] = [1.05, 1.01];
@@ -2439,7 +2440,7 @@ mod tests {
                 let mut order: Vec<_> = (0..COLUMNS).collect();
                 order.sort_by(|&a, &b| empty[b].total_cmp(&empty[a]));
                 let mut seen = [0; COLUMNS];
-                for _ in 0..300 {
+                for _ in 0..60 * EMPTIEST {
                     seen[(pack.place_to_cut() / wide) as usize] += 1;
                 }
                 assert!(order[..EMPTIEST].iter().all(|&k| seen[k] > 20));
