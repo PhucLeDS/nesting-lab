@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from doc_dot3 import bad, opened, whole  # noqa: E402
+from doc_dot3 import bad, opened, wa, whole  # noqa: E402
 from hpfn_lab import LabError, need  # noqa: E402
 
 BASE = "KT"
@@ -81,12 +81,13 @@ def choose(files, rows):
         L.append(f"| {x}: {name} | {gain:+.2f} | {se:.2f} | {gain / se if se else 0:+.1f} | {each} | {'có' if keep else 'không'} |")
 
     L += ["", "## Từng mã so với KT", "",
-          "| Mã | Chiều dài (mm) | Ngắn hơn KT (mm) | Độ dày khối (%) | Hai đầu (mm) | Số bộ | Hơn/kém KT (file) | Lỗi | Giây giữa (dài nhất) |",
-          "|---|---:|---:|---:|---:|---:|---|---:|---|"]
-    total, faults, slow = {}, {}, {}
+          "| Mã | Chiều dài (mm) | Ngắn hơn KT (mm) | Độ dày khối (%) | Hai đầu (mm) | Số bộ | Hơn/kém KT (file) | WA (m²) | WA bớt so KT (m²) | Lỗi | Giây giữa (dài nhất) |",
+          "|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---|"]
+    total, waste, faults, slow = {}, {}, {}, {}
     for c in CODES:
         rs = [rows[f, c] for f in files]
         total[c], faults[c] = sum(r["n"] for r in rs), sum(map(bad, rs))
+        waste[c] = sum(map(wa, rs))
         walls = [r["wall_ms"] / 1000 for r in rs]
         slow[c] = max(walls)
         d = [rows[f, c]["n"] - rows[f, BASE]["n"] for f in files]
@@ -94,8 +95,10 @@ def choose(files, rows):
         L.append(f"| {c} | {st.fmean(size[c].values()):.1f} | {'-' if c == BASE else f'{gain:+.2f} ± {se:.2f}'} | "
                  f"{100 * st.fmean(cell(rows[f, c])['density'] for f in used):.2f} | "
                  f"{st.fmean(ends(cell(rows[f, c]), sets[f]) for f in used):.1f} | {total[c]} | "
-                 f"{sum(x > 0 for x in d)}/{sum(x < 0 for x in d)} | {faults[c]} | {st.median(walls):.0f} ({slow[c]:.0f}) |")
-    L += ["", "Hai đầu: tính cho dải m bộ ở trên. Sau dấu ±: sai số chuẩn theo file.", "",
+                 f"{sum(x > 0 for x in d)}/{sum(x < 0 for x in d)} | {waste[c]:.3f} | "
+                 f"{'-' if c == BASE else f'{waste[BASE] - waste[c]:+.3f}'} | {faults[c]} | {st.median(walls):.0f} ({slow[c]:.0f}) |")
+    L += ["", "Hai đầu: tính cho dải m bộ ở trên. Sau dấu ±: sai số chuẩn theo file.",
+          "WA: tổng diện tích vải thừa trên mọi file. WA bớt là số dương khi mã thừa ít vải hơn KT.", "",
           "## Nén: số lần được / số lần thử, theo mức vượt", "",
           "| Mã | " + " | ".join(f"{a}-{b} mm" for a, b in zip(EXCESS_MM, EXCESS_MM[1:])) + f" | trên {EXCESS_MM[-1]} mm | Tất cả |",
           "|---|" + "---:|" * (len(EXCESS_MM) + 1)]
@@ -133,7 +136,7 @@ def selftest():
         for i, f in enumerate(files):
             for c in CODES:
                 short = sum(gain.get(x, 0) + spread * ((i % 5) - 2) / 2 for x in c[1:] if x in CHANGES)
-                rows[f, c] = dict(status="ok", n=17, host_id="x", wall_ms=106e3, stats=dict(
+                rows[f, c] = dict(status="ok", n=17, wa_mm2=5e5, host_id="x", wall_ms=106e3, stats=dict(
                     period=[dict(period_mm=600 - short / 9, density=0.88, ends_mm=[10.0, 30.0], n=17)],
                     attempts=[dict(excess_mm=20.0, ok=c == "KA", secs=5.0)]))
                 rows[f, c].update(more.get(c, {}))
@@ -146,11 +149,12 @@ def selftest():
     pick, text = choose(files, make(dict(A=5, B=2.9, C=4)))
     need(pick == "KAC", "3 mm decide")
     need("| A: khởi đầu 8 lần, giữ 4 | +5.00 | 0.23 |" in text and "KBC→KABC +5.0" in text, "effect and its error over files")
-    need("| KAC | 5411.0 | +9.00 ± 0.45 | 88.00 | 20.0 | 680 | 0/0 | 0 | 106 (106) |" in text, "row of a code")
+    need("| KAC | 5411.0 | +9.00 ± 0.45 | 88.00 | 20.0 | 680 | 0/0 | 20.000 | +0.000 | 0 | 106 (106) |" in text, "row of a code")
     need("| KA | - | 40/40 | - | - | - | - | - | 40/40 |" in text and "| KT | - | 0/40 |" in text, "squeezes by excess")
     need(choose(files, make(dict(A=5), spread=30.0))[0] == "KT", "two standard errors decide")
     need(choose(files, make({}))[0] == "KT", "nothing gained keeps KT")
     need(choose(files, make(dict(A=5), KA=dict(n=16)))[0] == "KT", "fewer sets than KT")
+    need("| 720 | 40/0 | 10.000 | +10.000 | 0 |" in choose(files, make({}, KB=dict(n=18, wa_mm2=2.5e5)))[1], "less waste than KT")
     need(choose(files, make(dict(A=5), KA=dict(status="invalid")))[0] == "KT", "a fault")
     need(choose(files, make(dict(A=5), KA=dict(wall_ms=116e3)))[0] == "KT", "too slow")
     need(choose(files, make(dict(A=5), KB=dict(status="crash")))[0] == "KA", "a fault of another code does not count")
