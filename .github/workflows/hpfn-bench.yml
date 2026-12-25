@@ -8,6 +8,7 @@ on:
         description: Smoke test first, then the full study
         type: choice
         options:
+          - plan_loc6_4cpu
           - plan_loc5a_4cpu
           - plan_loc5b_4cpu
           - plan_dot4_4cpu
@@ -88,7 +89,7 @@ jobs:
   bench:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:

@@ -512,6 +512,8 @@ pub struct PeriodStat {
     pub shortened: usize,
     pub swaps: usize,
     pub rebuilds: usize,
+    /// Separations that quit early.
+    pub quits: usize,
     /// Did half of the threads change to the second cell?
     pub second_cell: bool,
     /// Percent of the time for the cell.
@@ -852,6 +854,7 @@ impl Run<'_, '_> {
             shortened: repeat.work.shortened,
             swaps: repeat.work.swaps,
             rebuilds: repeat.work.rebuilds,
+            quits: repeat.work.quits,
             second_cell: repeat.work.second_cell,
             cut_sparse_pct: 100. * repeat.work.sparse,
             rebuild_pct: 100. * repeat.work.rebuild,

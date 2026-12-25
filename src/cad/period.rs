@@ -50,6 +50,11 @@ const KEEP: usize = 3;
 /// Rounds without progress before a strike, and strikes before giving up.
 const PATIENCE: usize = 100;
 const STRIKES: usize = 2;
+/// A separation may quit after this many rounds, once so many in a row brought
+/// nothing, if the layout is behind the middle one of at least `POOL` others.
+const QUIT_ROUNDS: usize = 50;
+const QUIT_IDLE: usize = 25;
+const POOL: usize = 3;
 /// Share of a run that may leave the best layout to look elsewhere.
 const EXPLORE: f64 = 0.8;
 /// Share of a run before the threads begin to share their best layout.
@@ -131,6 +136,19 @@ pub struct PeriodOptions {
     /// solver.
     #[serde(default)]
     pub from_tile: bool,
+    // Keys of the sixth study, for the cell only as well. The first three act on
+    // the search with small steps before the final polish.
+    /// Rounds without progress before a strike, and strikes before giving up.
+    #[serde(default = "patience")]
+    pub patience: usize,
+    #[serde(default = "strikes")]
+    pub strikes: usize,
+    /// Give a layout up early if it is behind most of the earlier ones.
+    #[serde(default)]
+    pub quit_behind: bool,
+    /// Share of the random positions per move.
+    #[serde(default = "all_samples")]
+    pub samples: f64,
 }
 
 fn one_start() -> usize {
@@ -139,6 +157,18 @@ fn one_start() -> usize {
 
 fn alone() -> f64 {
     ALONE
+}
+
+fn patience() -> usize {
+    PATIENCE
+}
+
+fn strikes() -> usize {
+    STRIKES
+}
+
+fn all_samples() -> f64 {
+    1.
 }
 
 impl Default for PeriodOptions {
@@ -158,6 +188,10 @@ impl Default for PeriodOptions {
             big_first: 0.,
             second_cell: false,
             from_tile: false,
+            patience: patience(),
+            strikes: strikes(),
+            quit_behind: false,
+            samples: all_samples(),
         }
     }
 }
@@ -178,6 +212,10 @@ impl PeriodOptions {
             && self.share_from <= 1.
             && [self.cut_sparse, self.rebuild].iter().all(|v| (0. ..=1.).contains(v))
             && (0. ..=0.5).contains(&self.big_first)
+            && self.patience > 0
+            && self.strikes > 0
+            && self.samples > 0.
+            && self.samples <= 1.
     }
 
     /// When short search `i` ends.
@@ -597,6 +635,8 @@ struct Pack<'a> {
     /// No shorter than this, and the growth after a start that did not get clean.
     floor: f64,
     grow: f64,
+    /// A separation may quit while its least overlap is above this.
+    quit_above: f64,
     work: Work,
 }
 
@@ -608,6 +648,8 @@ pub struct Work {
     pub swaps: usize,
     /// Swaps that refilled a hole instead.
     pub rebuilds: usize,
+    /// Separations that quit early.
+    pub quits: usize,
     /// Did half of the threads change to the second cell?
     pub second_cell: bool,
     /// Share of the time for the cells that went into finding empty columns and
@@ -621,6 +663,7 @@ impl Work {
         self.shortened += other.shortened;
         self.swaps += other.swaps;
         self.rebuilds += other.rebuilds;
+        self.quits += other.quits;
         self.second_cell |= other.second_cell;
         self.sparse += other.sparse;
         self.rebuild += other.rebuild;
@@ -701,6 +744,7 @@ impl<'a> Pack<'a> {
             opts: search.opts,
             floor: 0.,
             grow: GROW[0],
+            quit_above: f64::INFINITY,
             work: Work::default(),
             kind,
             pose,
@@ -966,7 +1010,11 @@ impl<'a> Pack<'a> {
         if let Some(old) = old {
             kept.add(old, self.pose[i]);
         }
-        for near in std::iter::repeat_n(here, NEAR).chain(std::iter::repeat_n(None, ANYWHERE)) {
+        let [close, anywhere] = [NEAR, ANYWHERE].map(|n| match self.cell {
+            true => (n as f64 * self.opts.samples).round() as usize,
+            false => n,
+        });
+        for near in std::iter::repeat_n(here, close).chain(std::iter::repeat_n(None, anywhere)) {
             if let Some(p) = self.sample(i, near) {
                 let v = self.cost(i, &p, kept.limit());
                 kept.add(v, p);
@@ -1046,6 +1094,8 @@ impl<'a> Pack<'a> {
             return true;
         }
         let mut struck = 0;
+        // All rounds, and those since the least overlap last got smaller.
+        let (mut rounds, mut stale) = (0, 0);
         let mut order = Vec::new();
         while struck < strikes {
             let (start, mut idle) = (sum, 0);
@@ -1075,8 +1125,15 @@ impl<'a> Pack<'a> {
                         idle = 0;
                     }
                     self.best = (sum, self.pose.clone());
+                    stale = 0;
                 } else {
                     idle += 1;
+                    stale += 1;
+                }
+                rounds += 1;
+                if rounds >= QUIT_ROUNDS && stale >= QUIT_IDLE && self.best.0 > self.quit_above {
+                    self.work.quits += 1;
+                    return false;
                 }
                 self.reweigh();
             }
@@ -1402,6 +1459,10 @@ impl<'a> Pack<'a> {
             end: begin + Duration::from_secs_f64(EXPLORE * total),
             ..*clock
         };
+        let (patience, strikes, quit) = match self.cell {
+            true => (self.opts.patience, self.opts.strikes, self.opts.quit_behind),
+            false => (PATIENCE, STRIKES, false),
+        };
         // Large steps first, then small ones that may leave the best layout.
         let mut fast = true;
         self.shorten(0.01 * best.0);
@@ -1412,11 +1473,16 @@ impl<'a> Pack<'a> {
                 pool.clear();
                 self.shorten(0.001 * best.0);
             }
+            let quits = self.work.quits;
+            if quit && !fast && pool.len() >= POOL {
+                self.quit_above = pool[pool.len() / 2].0;
+            }
             let done = !self.blocked()
                 && match fast {
                     true => self.clean(PATIENCE * 2 / 5, 1, &early, team),
-                    false => self.clean(PATIENCE, STRIKES, &early, team),
+                    false => self.clean(patience, strikes, &early, team),
                 };
+            self.quit_above = f64::INFINITY;
             if done {
                 self.work.shortened += 1;
                 best = (self.length, self.pose.clone());
@@ -1430,8 +1496,11 @@ impl<'a> Pack<'a> {
             } else if self.blocked() {
                 break;
             } else {
-                let at = pool.partition_point(|x| x.0 < self.best.0);
-                pool.insert(at, self.best.clone());
+                // One that quit does not count as an attempt.
+                if self.work.quits == quits {
+                    let at = pool.partition_point(|x| x.0 < self.best.0);
+                    pool.insert(at, self.best.clone());
+                }
                 let u = (self.rng.normal().abs() * 0.25).min(0.999);
                 self.pose
                     .clone_from(&pool[(u * pool.len() as f64) as usize].1);
@@ -2360,6 +2429,26 @@ mod tests {
             assert!(!with(bad, 0., 0.).valid());
             assert!(!with(0., bad, 0.).valid());
             assert!(!with(0., 0., bad).valid());
+        }
+    }
+
+    #[test]
+    fn the_keys_of_the_sixth_study_are_off_by_default() {
+        let old = r#"{"threads":4,"cell_s":82,"run_s":82,"cap_s":18,"keep_s":6,"gap_mm":1.01}"#;
+        let old: PeriodOptions = serde_json::from_str(old).unwrap();
+        assert_eq!((old.patience, old.strikes), (PATIENCE, STRIKES));
+        assert!(!old.quit_behind && old.samples == 1.);
+        let with = |patience, strikes, samples| PeriodOptions {
+            patience,
+            strikes,
+            samples,
+            ..old.clone()
+        };
+        assert!(with(50, 1, 0.5).valid());
+        assert!(!with(0, 1, 0.5).valid());
+        assert!(!with(50, 0, 0.5).valid());
+        for bad in [0., -0.5, 1.5, f64::NAN] {
+            assert!(!with(50, 1, bad).valid());
         }
     }
 

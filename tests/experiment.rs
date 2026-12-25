@@ -27,6 +27,7 @@ const PLAN_DOT4: &str = include_str!("../bench/plan_dot4_4cpu.json");
 const PLAN_DELA4: &str = include_str!("../bench/plan_dela4_4cpu.json");
 const PLAN_LOC5A: &str = include_str!("../bench/plan_loc5a_4cpu.json");
 const PLAN_LOC5B: &str = include_str!("../bench/plan_loc5b_4cpu.json");
+const PLAN_LOC6: &str = include_str!("../bench/plan_loc6_4cpu.json");
 /// HR, HE, PE and KT as commit 0e8fe3f read them, before the fourth study.
 const CONFIGS_DOT3: &str = include_str!("configs_dot3.txt");
 const SPARROW_EXIT: i32 = 70;
@@ -322,6 +323,7 @@ fn later_studies_change_no_old_code() {
         ", unsuited: None",
         ", cut_both: false, cut_sparse: 0.0, rebuild: 0.0, big_first: 0.0",
         ", second_cell: false, from_tile: false",
+        ", patience: 100, strikes: 2, quit_behind: false, samples: 1.0",
     ];
     let text = |plan: &str, code: &str| {
         let text = format!("{:?}", parse(&code_of(plan, code)).unwrap());
@@ -440,6 +442,54 @@ fn codes_of_the_fifth_study_differ_only_in_their_keys() {
     let mut cfg = kt;
     cfg["period"]["from_tile"] = json!(true);
     assert!(parse(&cfg).is_err(), "a tile for a run without tiles");
+}
+
+#[test]
+fn codes_of_the_sixth_study_differ_only_in_their_keys_and_seeds() {
+    let [five, six] = [PLAN_LOC5A, PLAN_LOC6].map(|p| serde_json::from_str::<Value>(p).unwrap());
+    let mut want = five["codes"].as_array().unwrap().clone();
+    let kt = want[0].clone();
+    for id in ["KPS", "KPQ", "KPM", "KSQ", "KSM", "KQM", "KPSQM"] {
+        let mut code = kt.clone();
+        code["id"] = json!(id);
+        code.as_object_mut().unwrap().remove("role");
+        for key in id[1..].chars() {
+            let (name, value) = match key {
+                'P' => ("patience", json!(50)),
+                'S' => ("strikes", json!(1)),
+                'Q' => ("quit_behind", json!(true)),
+                _ => ("samples", json!(0.5)),
+            };
+            code["config"]["period"][name] = value;
+        }
+        want.push(code);
+    }
+    // All of them once more with another seed. The baseline is the first KT only.
+    for i in 0..want.len() {
+        let mut code = want[i].clone();
+        code["id"] = json!(format!("{}2", code["id"].as_str().unwrap()));
+        code["config"]["seed"] = json!(30042);
+        code.as_object_mut().unwrap().remove("role");
+        want.push(code);
+    }
+    let codes = six["codes"].as_array().unwrap();
+    assert_eq!(codes.len(), 52);
+    for (code, want) in codes.iter().zip(&mut want) {
+        if code["id"].as_str().unwrap()[1..].contains(['P', 'S', 'Q', 'M']) {
+            want["label"] = code["label"].clone();
+        }
+        assert_eq!(code, want);
+        let mut cfg = six["common_config"].clone();
+        for (k, v) in code["config"].as_object().unwrap() {
+            cfg[k] = v.clone();
+        }
+        cfg["code"] = code["id"].clone();
+        parse(&cfg).unwrap();
+    }
+    let mut common = six["common_config"].clone();
+    assert_eq!(common["seed"], json!(20042));
+    common["seed"] = json!(42);
+    assert_eq!(common, five["common_config"]);
 }
 
 /// GV searches its cell from a tile of the plain solver, GT from random places.
