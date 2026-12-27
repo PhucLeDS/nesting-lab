@@ -7,7 +7,7 @@ use crate::{
         Axis, CadOptions, Clock,
         anneal::{AnnealOptions, Lane, Method, TemperingOptions},
         build::{Builder, Kit, Ladder, RowOptions, Shift, Strip, number},
-        period::{self, PeriodOptions},
+        period::{self, Begun, PeriodOptions},
         relax::RelaxOptions,
         shape::{self, Shape},
     },
@@ -524,6 +524,14 @@ pub struct PeriodStat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tile_mm: Option<f64>,
     pub tile_starts: usize,
+    /// Seconds until the last thread was done with the large pieces alone, from the
+    /// start of its search, and how many threads were late and started at random.
+    pub large_s: f64,
+    pub late_starts: usize,
+    /// What the search that led to this cell began with, and whether the cell has
+    /// been the second one meanwhile.
+    pub begun: Begun,
+    pub via_second: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -867,6 +875,10 @@ impl Run<'_, '_> {
             rebuild_pct: 100. * repeat.work.rebuild,
             tile_mm: repeat.tile_mm,
             tile_starts: repeat.work.tile_starts,
+            large_s: repeat.work.large_s,
+            late_starts: repeat.work.late_starts,
+            begun: repeat.origin.begun,
+            via_second: repeat.origin.second,
         });
         // Keep the shortest strip of every count that may still be of use.
         let first = (self.best.n() + 1).max(fit.saturating_sub(1));

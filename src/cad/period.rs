@@ -1058,6 +1058,26 @@ struct Pack<'a> {
     /// A separation may quit while its least overlap is above this.
     quit_above: f64,
     work: Work,
+    origin: Origin,
+}
+
+/// What a search for a cell began with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Begun {
+    #[default]
+    Random,
+    Large,
+    Tile,
+}
+
+/// Where a cell comes from. It goes along when the threads trade their layouts, and
+/// has no say in the search.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Origin {
+    pub begun: Begun,
+    /// Has it been the second cell of a team?
+    pub second: bool,
 }
 
 /// What the search for a cell did, over all threads.
@@ -1074,6 +1094,10 @@ pub struct Work {
     pub second_cell: bool,
     /// Threads that started from a tile.
     pub tile_starts: usize,
+    /// Seconds until the last thread was done with the large pieces alone, and how
+    /// many did not get them clean in time and had to start at random.
+    pub large_s: f64,
+    pub late_starts: usize,
     /// Share of the time for the cells that went into finding empty columns and
     /// into rebuilding.
     pub sparse: f64,
@@ -1088,6 +1112,8 @@ impl Work {
         self.quits += other.quits;
         self.second_cell |= other.second_cell;
         self.tile_starts += other.tile_starts;
+        self.large_s = self.large_s.max(other.large_s);
+        self.late_starts += other.late_starts;
         self.sparse += other.sparse;
         self.rebuild += other.rebuild;
     }
@@ -1246,6 +1272,7 @@ impl<'a> Pack<'a> {
             grow: GROW[0],
             quit_above: f64::INFINITY,
             work: Work::default(),
+            origin: Origin::default(),
             kind,
             pose,
         };
@@ -2322,12 +2349,12 @@ impl<'a> Pack<'a> {
         let rules = &self.rules;
         let (explore, step, spread) = (rules.explore, rules.step, rules.spread);
         let (patience, strikes, quit) = (rules.patience, rules.strikes, rules.quit_behind);
-        let mut best = (f64::INFINITY, Vec::new());
+        let mut best = (f64::INFINITY, Vec::new(), self.origin);
         while !self.clean(PATIENCE, STRIKES, &clock, team) {
             // Only a random start gets here. Take what others have found by now,
             // or give it more room.
             if team.is_some_and(|t| t.trade(&mut best)) {
-                (self.length, self.pose) = best;
+                (self.length, self.pose, self.origin) = best;
                 break;
             }
             if clock.out() || !self.cell {
@@ -2335,7 +2362,7 @@ impl<'a> Pack<'a> {
             }
             self.length *= self.grow;
         }
-        let mut best = (self.length, self.pose.clone());
+        let mut best = (self.length, self.pose.clone(), self.origin);
         let mut pool: Vec<(f64, Vec<Pose>)> = Vec::new();
         let mut early = Clock {
             end: begin + Duration::from_secs_f64(explore * total),
@@ -2378,7 +2405,7 @@ impl<'a> Pack<'a> {
             self.quit_above = f64::INFINITY;
             if done {
                 self.work.shortened += 1;
-                best = (self.length, self.pose.clone());
+                (best.0, best.1) = (self.length, self.pose.clone());
                 pool.clear();
                 self.shorten(if fast { 0.01 } else { step } * best.0);
             } else if fast {
@@ -2414,7 +2441,7 @@ impl<'a> Pack<'a> {
                 }
                 if self.clean(POLISH_ROUNDS, 1, &clock, team) {
                     self.work.shortened += 1;
-                    best = (self.length, self.pose.clone());
+                    (best.0, best.1) = (self.length, self.pose.clone());
                     small = (small * PACE[0]).min(POLISH[2]);
                 } else if !team.is_some_and(|t| t.beats(self.length)) {
                     small = (small * PACE[1]).max(POLISH[1]);
@@ -2430,7 +2457,7 @@ impl<'a> Pack<'a> {
             }
             if self.clean(PATIENCE, STRIKES + 1, &clock, team) {
                 self.work.shortened += 1;
-                best = (self.length, self.pose.clone());
+                (best.0, best.1) = (self.length, self.pose.clone());
             }
         }
         if let Some(team) = team {
@@ -2440,8 +2467,8 @@ impl<'a> Pack<'a> {
     }
 }
 
-/// A length and the poses.
-type Layout = (f64, Vec<Pose>);
+/// A length, the poses and where they come from.
+type Layout = (f64, Vec<Pose>, Origin);
 
 /// The shortest layout that several threads have found.
 struct Board {
@@ -2453,7 +2480,7 @@ struct Board {
 impl Board {
     fn new() -> Self {
         Self {
-            best: Mutex::new((f64::INFINITY, Vec::new())),
+            best: Mutex::new((f64::INFINITY, Vec::new(), Origin::default())),
             length: AtomicU64::new(f64::INFINITY.to_bits()),
         }
     }
@@ -2629,7 +2656,9 @@ impl Member<'_> {
             own.retain(|cell| cell.0.is_finite());
             own.sort_by(|a, b| a.0.total_cmp(&b.0));
             if let Some(cell) = own.get(1) {
-                second.board.trade(&mut (*cell).clone());
+                let mut cell = (*cell).clone();
+                cell.2.second = true;
+                second.board.trade(&mut cell);
                 second.on.store(true, Ordering::Relaxed);
             }
         }
@@ -2703,6 +2732,7 @@ pub struct Repeat {
     /// Ends for a cut at the middle of the cell copy and half a period later.
     ends: [End; 2],
     pub work: Work,
+    pub origin: Origin,
     /// Length of the tile that the search found for itself.
     pub tile_mm: Option<f64>,
 }
@@ -2748,8 +2778,8 @@ struct Search<'a> {
     work: Mutex<Work>,
 }
 
-/// A cell: its period and one set.
-type Cell = (f64, Vec<(usize, Pose)>);
+/// A cell: its period, one set and where it comes from.
+type Cell = (f64, Vec<(usize, Pose)>, Origin);
 
 /// The cells with the shortest periods, at most `count`.
 fn shortest(cells: Vec<Option<Cell>>, count: usize) -> Vec<Cell> {
@@ -2814,7 +2844,7 @@ impl Search<'_> {
             pack.compress(begin, &clock, Some(&team.member(t)))
         });
         let shortest = found.into_iter().flatten();
-        let (_, pose) = shortest.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let (_, pose, _) = shortest.min_by(|a, b| a.0.total_cmp(&b.0))?;
         let placed = set.iter().zip(pose).map(|((t, _), p)| (*t, p));
         Some(as_cell(self.forms, placed.collect()))
     }
@@ -2854,14 +2884,17 @@ impl Search<'_> {
         let mut pack = self.at_random(large.iter().map(|&i| set[i]).collect(), seed);
         pack.floor = self.floor();
         let found = pack.compress(begin, &early, None);
+        pack.work.large_s = begin.elapsed().as_secs_f64();
+        pack.work.late_starts = usize::from(found.is_none());
         self.work.lock().unwrap().add(&pack.work);
-        let (length, pose) = found?;
+        let (length, pose, _) = found?;
         let mut all = set.to_vec();
         for (&i, p) in large.iter().zip(pose) {
             all[i].1 = p;
         }
         let mut full = Pack::new(self, all, set.len(), true, length, seed);
         (full.rng, full.grow) = (pack.rng, GROW[1]);
+        full.origin.begun = Begun::Large;
         full.put_down(small, false);
         Some(full)
     }
@@ -2897,12 +2930,15 @@ impl Search<'_> {
             };
             pack.floor = self.floor();
             let found = pack.compress(Instant::now(), &early, None);
+            let last = k + 1 == stages.len();
+            pack.work.large_s = begin.elapsed().as_secs_f64();
+            pack.work.late_starts = usize::from(last && found.is_none());
             self.work.lock().unwrap().add(&pack.work);
             let (length, pose) = match found {
-                Some(found) => found,
+                Some((length, pose, _)) => (length, pose),
+                None if last => return None,
                 // The next stage may still get it clean.
-                None if k + 1 < stages.len() => (pack.length, pack.pose.clone()),
-                None => return None,
+                None => (pack.length, pack.pose.clone()),
             };
             for (piece, p) in sorted.iter_mut().zip(pose) {
                 piece.1 = p;
@@ -2920,6 +2956,7 @@ impl Search<'_> {
         }
         let mut full = Pack::new(self, all, set.len(), true, pack.length, seed);
         (full.rng, full.grow) = (pack.rng, GROW[1]);
+        full.origin.begun = Begun::Large;
         Some(full)
     }
 
@@ -2929,9 +2966,16 @@ impl Search<'_> {
     }
 
     /// Go on from a cell.
-    fn go_on(&self, (period, set): Cell, seed: u64, clock: Clock, team: &Member) -> Option<Cell> {
+    fn go_on(
+        &self,
+        (period, set, origin): Cell,
+        seed: u64,
+        clock: Clock,
+        team: &Member,
+    ) -> Option<Cell> {
         let free = set.len();
         let mut pack = Pack::new(self, set, free, true, period, seed);
+        pack.origin = origin;
         // Only a tile may not be clean yet, by a hair.
         pack.grow = GROW[1];
         self.shorten(pack, Instant::now(), &clock, team)
@@ -2946,8 +2990,9 @@ impl Search<'_> {
     ) -> Option<Cell> {
         let found = pack.compress(begin, clock, Some(team));
         self.work.lock().unwrap().add(&pack.work);
-        let (period, pose) = found?;
-        Some((period, pack.kind.into_iter().zip(pose).collect()))
+        let (period, pose, origin) = found?;
+        let set = pack.kind.into_iter().zip(pose).collect();
+        Some((period, set, origin))
     }
 
     /// Sets per end, so that all pieces that ever get loose are among them.
@@ -3020,7 +3065,7 @@ impl Search<'_> {
         let behind = behind.iter().map(|(t, p)| (*t, moved(p, shift, 0.)));
         placed.extend(behind.filter(|x| self.left(x) < room + self.opts.gap_mm));
         let mut pack = Pack::new(self, placed, free, false, room, seed);
-        let (length, pose) = pack.compress(Instant::now(), &clock, team)?;
+        let (length, pose, _) = pack.compress(Instant::now(), &clock, team)?;
         let packed = pack.kind.into_iter().zip(pose);
         Some(End {
             front: start.front + length - room,
@@ -3224,7 +3269,7 @@ pub fn find(
     let all = threads as f64 * begin.elapsed().as_secs_f64();
     (work.sparse, work.rebuild) = (work.sparse / all, work.rebuild / all);
     work.second_cell = teams.iter().any(Team::has_split);
-    let (period, set) = cells.into_iter().min_by(shorter).flatten()?;
+    let (period, set, origin) = cells.into_iter().min_by(shorter).flatten()?;
     let sets = search.end_sets(period, &set);
     let cap_s = match needs_press(inst.l, period) {
         true => opts.cap_s - opts.press_more_s,
@@ -3239,6 +3284,7 @@ pub fn find(
         sets,
         ends,
         work,
+        origin,
         tile_mm,
     })
 }
@@ -3260,7 +3306,11 @@ fn as_cell(forms: &[Form], mut set: Vec<(usize, Pose)>) -> Cell {
     for (_, p) in &mut set {
         *p = moved(p, 0.5 * TILE_GAP_MM - lo, 0.);
     }
-    (2. * (hi - lo + TILE_GAP_MM), set)
+    let origin = Origin {
+        begun: Begun::Tile,
+        second: false,
+    };
+    (2. * (hi - lo + TILE_GAP_MM), set, origin)
 }
 
 impl Repeat {
@@ -3375,7 +3425,8 @@ mod tests {
         let ends = [0, 3, 4, 7].map(|i| new.start_end_s(i));
         assert!(ends.map(|s| s / 8.2).map(f64::round) == [1., 1., 2., 2.]);
 
-        let cells = [5., 3., 9., 1., 7., 2., 8., 4.].map(|period| Some((period, Vec::new())));
+        let cell = |period| Some((period, Vec::new(), Origin::default()));
+        let cells = [5., 3., 9., 1., 7., 2., 8., 4.].map(cell);
         let mut cells = cells.to_vec();
         cells[3] = None;
         let kept = shortest(cells, 4).iter().map(|c| c.0).collect::<Vec<_>>();
@@ -4197,14 +4248,19 @@ mod tests {
         // Every piece has the same size, or the time is over before the last stage.
         let equal = THREE_SIZES.replace("140", "40").replace("100", "40");
         let equal = equal.replace("80", "40").replace("70", "40");
-        for (text, opts) in [(equal.as_str(), opts(0.25)), (THREE_SIZES, opts(1e-9))] {
+        for (text, opts, late) in [
+            (equal.as_str(), opts(0.25), 0),
+            (THREE_SIZES, opts(1e-9), 1),
+        ] {
             assert!(opts.valid());
             with(text, &opts, |search| {
                 let (begin, clock) = (Instant::now(), after(3.));
                 let set = random_set(search, 1);
                 assert!(search.large_first(&set, 1, begin, &clock).is_none());
+                assert_eq!(search.work.lock().unwrap().late_starts, late);
                 let team = Team::new(after(60.).end);
                 let cell = search.cell(1, clock, &team.member(0)).unwrap();
+                assert_eq!(cell.2, Origin::default());
                 let mut pack = Pack::new(search, cell.1, set.len(), true, cell.0, 1);
                 assert_eq!(pack.measure_all(), 0.);
             });
@@ -4217,8 +4273,15 @@ mod tests {
         let at = |ms: u64| begin + Duration::from_millis(ms);
         let team = Team::new(begin).with_second(4, 0.2, at(1200));
         let all: Vec<_> = (0..4).map(|i| team.member(i)).collect();
-        let cell = |length: f64| (length, vec![Pose::new(length, 0., 0.)]);
-        let mut best = [12., 10., 13., 11.].map(cell);
+        let from = |length: f64, begun| {
+            let origin = Origin {
+                begun,
+                second: false,
+            };
+            (length, vec![Pose::new(length, 0., 0.)], origin)
+        };
+        let cell = |length: f64| from(length, Begun::Tile);
+        let mut best = [cell(12.), cell(10.), cell(13.), from(11., Begun::Large)];
         let round = |best: &mut [Layout; 4]| {
             let new: Vec<_> = all.iter().zip(best).map(|(m, b)| m.trade(b)).collect();
             new
@@ -4243,8 +4306,17 @@ mod tests {
         assert_eq!(round(&mut best), [false, false, true, true]);
         assert_eq!(best.each_ref().map(|b| b.0), [9., 9., 11., 11.]);
         assert_eq!(best[3].1[0].x, 11.);
+        // What a cell came from goes along with it.
+        assert_eq!(
+            best.each_ref().map(|b| b.2.second),
+            [false, false, true, true]
+        );
+        assert_eq!(
+            (best[0].2.begun, best[2].2.begun),
+            (Begun::Tile, Begun::Large)
+        );
         assert!(!all[2].beats(10.9) && all[2].beats(11.) && all[0].beats(9.));
-        best[3] = cell(8.5);
+        (best[3].0, best[3].1) = (8.5, cell(8.5).1);
         round(&mut best);
         round(&mut best);
         assert_eq!(best.each_ref().map(|b| b.0), [9., 9., 8.5, 8.5]);
@@ -4262,6 +4334,7 @@ mod tests {
         round(&mut best);
         round(&mut best);
         assert_eq!(best.each_ref().map(|b| b.0), [8.5; 4]);
+        assert!(best.iter().all(|b| b.2.second && b.2.begun == Begun::Large));
     }
 
     #[test]
@@ -4298,7 +4371,7 @@ mod tests {
         };
         let period = 2. * (241.01 + TILE_GAP_MM);
         with(&text, &opts, |search| {
-            let (length, set) = from_tile(search.shapes, search.forms, &tile);
+            let (length, set, _) = from_tile(search.shapes, search.forms, &tile);
             assert!((length - period).abs() < 1e-9);
             assert_eq!(set.iter().map(|x| x.0).collect::<Vec<_>>(), [0, 0, 0, 0, 1]);
             let mut pack = Pack::new(search, set, 5, true, length, 1);
@@ -4331,7 +4404,8 @@ mod tests {
                 end: Instant::now() + Duration::from_secs(2),
                 cancel: &cancel,
             };
-            let (period, set) = search.tile(1, clock).unwrap();
+            let (period, set, origin) = search.tile(1, clock).unwrap();
+            assert_eq!(origin.begun, Begun::Tile);
             let kinds = |set: &[(usize, Pose)]| set.iter().map(|x| x.0).collect::<Vec<_>>();
             assert_eq!(kinds(&set), kinds(&random_set(search, 1)));
             // The edges are straight and half a gap away.
@@ -4374,6 +4448,9 @@ mod tests {
                 let repeat = find(inst, shapes, &opts, None, 1, clock).unwrap();
                 let starts = repeat.work.tile_starts;
                 assert_eq!(starts > 0, repeat.tile_mm.is_some());
+                assert!(starts > 0 || repeat.origin.begun != Begun::Tile);
+                let large_s = repeat.work.large_s;
+                assert!(large_s > 0. && large_s < 0.25 * (3. - tile_s) + 0.5);
                 // Ten milliseconds may be enough for a tile or not.
                 assert!(starts == tiles || tile_s == 0.01 && starts == 0);
                 let m = repeat.count(inst.l);
