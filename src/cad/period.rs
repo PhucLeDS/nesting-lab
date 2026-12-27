@@ -238,6 +238,10 @@ pub struct PeriodOptions {
     /// works. For the cell and for the ends.
     #[serde(default)]
     pub quick_polish: bool,
+    /// With `big_first`: without the small pieces the cell gets no shorter than the
+    /// whole set would be at this density.
+    #[serde(default = "dense")]
+    pub dense: f64,
 }
 
 fn one_start() -> usize {
@@ -288,6 +292,10 @@ fn reach() -> f64 {
     REACH_MM[1]
 }
 
+fn dense() -> f64 {
+    DENSE
+}
+
 impl Default for PeriodOptions {
     fn default() -> Self {
         Self {
@@ -323,6 +331,7 @@ impl Default for PeriodOptions {
             quick_ends: false,
             quick_moves: false,
             quick_polish: false,
+            dense: dense(),
         }
     }
 }
@@ -364,6 +373,7 @@ impl PeriodOptions {
             && self.coarse <= 5.
             && self.reach_mm >= REACH_MM[0]
             && self.reach_mm <= 1000.
+            && (0.7..=0.95).contains(&self.dense)
     }
 
     /// When short search `i` ends.
@@ -2769,7 +2779,7 @@ impl Search<'_> {
             ..*clock
         };
         let mut pack = self.at_random(large.iter().map(|&i| set[i]).collect(), seed);
-        pack.floor = 2. * self.inst.set_area() / (DENSE * self.inst.w);
+        pack.floor = self.floor();
         let found = pack.compress(begin, &early, None);
         self.work.lock().unwrap().add(&pack.work);
         let (length, pose) = found?;
@@ -2781,6 +2791,11 @@ impl Search<'_> {
         (full.rng, full.grow) = (pack.rng, GROW[1]);
         full.put_down(small, false);
         Some(full)
+    }
+
+    /// A cell without the small pieces gets no shorter than this.
+    fn floor(&self) -> f64 {
+        2. * self.inst.set_area() / (self.opts.dense * self.inst.w)
     }
 
     /// Go on from a cell.
@@ -3403,6 +3418,24 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_of_the_second_package_are_off_by_default() {
+        let old = r#"{"threads":4,"cell_s":82,"run_s":82,"cap_s":18,"keep_s":6,"gap_mm":1.01}"#;
+        let old: PeriodOptions = serde_json::from_str(old).unwrap();
+        assert_eq!(old.dense, DENSE);
+        let new = PeriodOptions { dense: 0.9, ..old };
+        assert!(new.valid());
+        type Change = fn(&mut PeriodOptions, f64);
+        let bad: [(Change, &[f64]); 1] = [(|o, v| o.dense = v, &[0., 0.69, 0.96, f64::NAN])];
+        for (change, values) in bad {
+            for &v in values {
+                let mut opts = new.clone();
+                change(&mut opts, v);
+                assert!(!opts.valid(), "{opts:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_numbers_for_a_cell_leave_the_ends_alone() {
         let new = PeriodOptions {
             patience: 35,
@@ -3882,6 +3915,30 @@ mod tests {
                     .is_none()
             );
         });
+    }
+
+    #[test]
+    fn the_large_pieces_stop_at_the_density_of_the_options() {
+        let cancel = AtomicBool::new(false);
+        for dense in [DENSE, 0.9] {
+            let opts = PeriodOptions {
+                big_first: 0.25,
+                dense,
+                ..Default::default()
+            };
+            with(BRICKS, &opts, |search| {
+                let clock = Clock {
+                    end: Instant::now() + Duration::from_secs(40),
+                    cancel: &cancel,
+                };
+                let set = random_set(search, 1);
+                let pack = search.large_first(&set, 1, Instant::now(), &clock).unwrap();
+                let least = 2. * search.inst.set_area() / (dense * search.inst.w);
+                assert!((pack.length - least).abs() < 1e-9, "{dense}");
+                // Only the large pieces stop there.
+                assert_eq!(pack.floor, 0.);
+            });
+        }
     }
 
     #[test]
