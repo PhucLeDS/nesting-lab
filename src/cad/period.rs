@@ -355,7 +355,7 @@ impl PeriodOptions {
             && self.patience > 0
             && self.strikes > 0
             && self.samples > 0.
-            && self.samples <= 1.
+            && self.samples <= 2.
             && self.press_more_s >= 0.
             && self.press_more_s <= 0.8 * self.cap_s
             && self.explore > 0.
@@ -3379,7 +3379,7 @@ mod tests {
         assert!(with(50, 1, 0.5).valid());
         assert!(!with(0, 1, 0.5).valid());
         assert!(!with(50, 0, 0.5).valid());
-        for bad in [0., -0.5, 1.5, f64::NAN] {
+        for bad in [0., -0.5, 2.5, f64::NAN] {
             assert!(!with(50, 1, bad).valid());
         }
     }
@@ -3485,6 +3485,33 @@ mod tests {
         let (long, rest, keep, fine) = all(Rules::new(&quick, false));
         assert_eq!((long, keep, fine), (short, 3, FINE));
         assert_eq!(rest, [EXPLORE, STEP, SPREAD, RAISE, DECAY]);
+    }
+
+    #[test]
+    fn more_work_per_move_is_for_the_cell_only() {
+        let more = PeriodOptions {
+            patience: 200,
+            samples: 1.5,
+            ..Default::default()
+        };
+        assert!(more.valid());
+        let numbers = |opts: &PeriodOptions, cell| {
+            let rules = Rules::new(opts, cell);
+            (rules.patience, rules.samples)
+        };
+        assert_eq!(numbers(&more, true), (200, [60, 120]));
+        assert_eq!(numbers(&more, false), (PATIENCE, [40, 80]));
+        let both = PeriodOptions {
+            quick_ends: true,
+            ..more.clone()
+        };
+        assert_eq!(numbers(&both, false), (200, [60, 120]));
+        let most = |samples| PeriodOptions {
+            samples,
+            ..more.clone()
+        };
+        assert!(most(2.).valid());
+        assert!(!most(2.01).valid() && !most(2.5).valid() && !most(f64::NAN).valid());
     }
 
     #[test]
