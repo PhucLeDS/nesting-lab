@@ -519,6 +519,11 @@ pub struct PeriodStat {
     /// Percent of the time for the cell.
     pub cut_sparse_pct: f64,
     pub rebuild_pct: f64,
+    /// Length of the tile that the search found for itself, and how many threads
+    /// started from a tile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tile_mm: Option<f64>,
+    pub tile_starts: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -821,6 +826,7 @@ impl Run<'_, '_> {
         opts.cell_s *= share;
         opts.cap_s *= share;
         opts.press_more_s *= share;
+        opts.tile_s *= share;
         let inst = self.search.inst.clone();
         let shapes = match &self.shapes {
             Some(shapes) => shapes.clone(),
@@ -859,6 +865,8 @@ impl Run<'_, '_> {
             second_cell: repeat.work.second_cell,
             cut_sparse_pct: 100. * repeat.work.sparse,
             rebuild_pct: 100. * repeat.work.rebuild,
+            tile_mm: repeat.tile_mm,
+            tile_starts: repeat.work.tile_starts,
         });
         // Keep the shortest strip of every count that may still be of use.
         let first = (self.best.n() + 1).max(fit.saturating_sub(1));
@@ -1607,6 +1615,10 @@ mod tests {
             quick_ends: true,
             quick_moves: true,
             quick_polish: true,
+            big_first: 0.25,
+            tile_s: 1.,
+            size_cuts: 5,
+            dense: 0.9,
             ..plain.clone()
         };
         thread::scope(|s| {
@@ -1647,6 +1659,7 @@ mod tests {
             keep_s: 6.,
             use_rest: true,
             press_more_s: 14.,
+            tile_s: 20.,
             ..Default::default()
         });
         (cfg.deadline_s, cfg.stop_s, cfg.repair_until_s) = (9.5, 8., 8.);
@@ -1655,6 +1668,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs_f64(9.5));
         assert_eq!(checked(&inst, sol).unwrap().0, stats.n);
         assert!(!stats.period.is_empty(), "no panic on the way");
+        assert!(stats.period[0].tile_mm.is_some());
     }
 
     /// The combined codes get the tiles of HT or HE and all else from their base.
