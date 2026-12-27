@@ -18,7 +18,11 @@ T = lợi (cả hai) - lợi (chỉ L) - lợi (chỉ N).
     1. |T| dưới 2 lần sai số của nó: đọc L và N theo luật chung.
     2. Còn lại: đọc theo nhóm. Trong các nhóm lợi từ 2 lần sai số lấy nhóm lợi nhiều nhất. Không có thì "xem thêm" nhóm lợi
        nhiều nhất trong các nhóm từ 1 đến 2 lần. Không có nữa thì loại cả hai.
-    3. Có lượt nào của nhóm được chọn không ra khối, mà nhóm đó có N, thì không nhận N. Khi đó chỉ còn xét nhóm chỉ có L.
+    3. Đếm lượt không ra khối trong mọi lượt của 16 mã có N (4.096 lượt), dù nhóm nào được chọn:
+           0 lượt         đọc như trên.
+           1 đến 4 lượt   N cao nhất là "xem thêm". Đọc theo nhóm mà nhóm được chọn có N thì L lấy kết luận của nhóm chỉ có L.
+           từ 5 lượt      loại N. Đọc theo nhóm thì chỉ còn xét nhóm chỉ có L.
+       Chủ dự án sửa bước này ngày 27/12/2026, trước khi có kết quả. Luật cũ loại N chỉ vì một lượt.
 Và C không vào bản gộp nếu có lượt nào của mã chứa C quá 118 giây. Các bảng ở mục "Chỉ để xem" không dùng để kết luận.
 """
 import statistics as st
@@ -41,6 +45,7 @@ TAILS = dict(zip(SEEDS, ("", TAIL)))
 BY_SETS = "B"
 VERSUS = [("KF", "KT", "tăng tốc"), (BASE, "KF", "mảnh lớn trước"), (BASE, "KT", "tăng tốc và mảnh lớn trước"), (ALL, BASE, "cả 16 thứ")]
 MAX_WALL_S = 118.0
+N_OUT = 5
 FOUR = {"": "Nền: không L, không N", "L": "Chỉ L", "N": "Chỉ N", "LN": "Cả L và N"}
 EXCESS_MM = [0, 15, 30, 45, float("inf")]
 
@@ -68,20 +73,24 @@ def group(four):
 
 
 def large_pieces(size, lost):
-    """Verdicts for L and N by the rule of their own, what the kept ones gain, and the reasons. `lost` counts the runs
-    without a cell per group."""
+    """Verdicts for L and N by the rule of their own, what the kept ones gain, which of them go into the second build to
+    check, and the reasons. `lost` counts the runs without a cell per group."""
     gain = {g: apart(size, group(""), group(g)) for g in FOUR if g}
     t, se = mean_se([round(b - x - y, 6) for b, x, y in zip(gain["LN"], gain["L"], gain["N"])])
     say = [f"T = lợi (cả hai) − lợi (chỉ L) − lợi (chỉ N) = **{t:+.2f} ± {se:.2f} mm**."]
-    unsafe = lost["N"] + lost["LN"] > 0
+    gone = lost["N"] + lost["LN"]
+    if gone:
+        say.append(f"Các mã có N có {gone} lượt không ra khối, " + (
+            f"từ {N_OUT} lượt trở lên, nên loại N." if gone >= N_OUT else f"từ 1 đến {N_OUT - 1}, nên N cao nhất là xem thêm."))
     if not t or abs(t) < 2 * se:
         say.append("T dưới 2 lần sai số, nên coi như L và N không vướng nhau và đọc theo luật chung, 16 mã với 16 mã.")
         each = {x: mean_se(effect(size, lambda k: x in k)) for x in "LN"}
         result = {x: verdict(*v) for x, v in each.items()}
-        if unsafe and result["N"] != "loại":
+        if gone >= N_OUT:
             result["N"] = "loại"
-            say.append(f"Nhóm có N có {lost['N'] + lost['LN']} lượt không ra khối, nên không nhận N.")
-        return result, sum(each[x][0] for x in "LN" if result[x] == "giữ"), say
+        elif gone and result["N"] == "giữ":
+            result["N"] = "xem thêm"
+        return result, sum(each[x][0] for x in "LN" if result[x] == "giữ"), "".join(x for x in "LN" if result[x] != "loại"), say
     say.append("T từ 2 lần sai số trở lên, nên L và N vướng nhau và đọc theo nhóm.")
     each = {g: mean_se(v) for g, v in gain.items()}
 
@@ -92,12 +101,15 @@ def large_pieces(size, lost):
                 return max(good, key=lambda g: each[g][0]), word
         return "", "loại"
 
-    best, word = pick(each)
-    if "N" in best and lost[best]:
-        say.append(f"Nhóm tốt nhất là {FOUR[best]}, nhưng có {lost[best]} lượt không ra khối, nên không nhận N và chỉ còn xét nhóm chỉ có L.")
-        best, word = pick(["L"])
-    say.append(f"Nhóm được chọn: {FOUR[best]} ({word})." if best else "Không nhóm nào đạt.")
-    return {x: word if x in best else "loại" for x in "LN"}, each[best][0] if word == "giữ" else 0.0, say
+    best, word = pick(each if gone < N_OUT else ["L"])
+    say.append(f"Nhóm được chọn{' khi chỉ xét nhóm chỉ có L' * (gone >= N_OUT)}: {FOUR[best]} ({word})." if best else "Không nhóm nào đạt.")
+    result = {x: word if x in best else "loại" for x in "LN"}
+    if gone and "N" in best:
+        result = {"L": verdict(*each["L"]), "N": "xem thêm"}
+        say.append(f"N chỉ được xem thêm, còn L lấy kết luận của nhóm chỉ có L ({result['L']}). Hai thứ vướng nhau, nên bản nghiệm thu "
+                   f"có N lấy đúng nhóm được chọn: {FOUR[best]}.")
+    kept = "".join(x for x in "LN" if result[x] == "giữ")
+    return result, each[kept][0] if kept else 0.0, best, say
 
 
 def look(files, runs, lost):
@@ -168,7 +180,7 @@ def read(files, rows):
               f"Các lượt đó: {', '.join(f'{c}/{f}' for c, f in lost)}. Những file này thường khó, nên chiều dài bên dưới có thể đẹp hơn "
               "thật với mã làm mất khối. Cột số bộ tính trên đủ mọi file.", ""]
     lost_in = {g: sum(c.removesuffix(TAIL) in group(g) for c, _ in lost) for g in FOUR}
-    own, own_gain, say = large_pieces(size, lost_in)
+    own, own_gain, own_second, say = large_pieces(size, lost_in)
 
     L += ["## Tác dụng của từng thứ", "",
           "Trung bình 16 mã không có trừ trung bình 16 mã có. Luật viết trước: giữ khi trên 0 và ít nhất 2 lần sai số chuẩn, từ 1 đến "
@@ -219,13 +231,14 @@ def read(files, rows):
     merged = {word: v.replace("C", "") if late else v for word, v in kept.items()}
     good = [t for t in merged["giữ"] if t not in BY_SETS]
     total = sum(gains[t][0] for t in good if t not in "LN") + own_gain
+    second = "".join(sorted(set(merged["giữ"] + merged["xem thêm"]) - set("LN") | set(own_second)))
     L += ["", f"Chiều dài, độ dày và hai đầu là trung bình theo file. Số bộ, WA và lỗi cộng cả {len(files) * len(SEEDS)} lượt của mã. "
           "Swaps và quits là giá trị giữa của các lượt.", "",
           *(f"**{word.capitalize()}: {', '.join(v) or 'không thứ nào'}.**  " for word, v in kept.items()),
           f"Mã có lượt quá {MAX_WALL_S:.0f} giây: {', '.join(slow) or 'không có'}."
           + (" Vì vậy không đưa C vào bản gộp." if late else ""), "",
           f"Đề nghị nghiệm thu 1.000 file: KT cũ, nền mới + {merged['giữ'] or 'không thêm gì'}"
-          + (f", nền mới + {''.join(sorted(merged['giữ'] + merged['xem thêm']))}" if merged["xem thêm"] else "") + ". "
+          + (f", nền mới + {second}" if merged["xem thêm"] else "") + ". "
           f"Cộng tác dụng của {', '.join(good) or 'không thứ nào'}: ngắn hơn L00 khoảng {total:.1f} mm. "
           "Con số này thường cao hơn thực tế, vì đã chọn những thứ đo ra tốt."]
     L += look(files, runs, lost)
@@ -280,32 +293,58 @@ def selftest():
         gain = {"": 0, "L": x, "N": n, "LN": both}
         size = {f: {c: 5400 - gain["".join(t for t in "LN" if t in k)] - bool(set("LN") & set(k)) * 2 * ((i % 7) - 3) / 3
                     - wild * (-1) ** (i // 7) * ("L" in k and "N" in k) for c, k in GRID.items()} for i, f in enumerate(files)}
-        result, total, say = large_pieces(size, lost)
+        result, total, second, say = large_pieces(size, lost)
         lines = [2 * gain for _, gain, _, pairs in tangles(size) if "LN" in pairs]
         need(len(lines) == 1 and f"**{lines[0]:+.2f} ±" in say[0], f"T is twice the line of LN {lines} {say[0]}")
-        return result["L"], result["N"], round(total, 2), "theo nhóm" in say[1]
+        return result["L"], result["N"], round(total, 2), "theo nhóm" in " ".join(say), second
 
     for args, want in {
         # Each one helps and both together do harm. The common rule would drop them.
-        (10, 13, -14.5): ("loại", "giữ", 13, True),
-        (13, 10, -14.5): ("giữ", "loại", 13, True),
-        (3, 4, 20): ("giữ", "giữ", 20, True),
-        (0.3, 0.1, -9): ("xem thêm", "loại", 0, True),
-        (-3, -4, -20): ("loại", "loại", 0, True),
+        (10, 13, -14.5): ("loại", "giữ", 13, True, "N"),
+        (13, 10, -14.5): ("giữ", "loại", 13, True, "L"),
+        (3, 4, 20): ("giữ", "giữ", 20, True, "LN"),
+        (0.3, 0.1, -9): ("xem thêm", "loại", 0, True, "L"),
+        (-3, -4, -20): ("loại", "loại", 0, True, ""),
         # They add up, or nearly so for the spread of the files: the common rule.
-        (5, 6, 11): ("giữ", "giữ", 11, False),
-        (5, -6, -1): ("giữ", "loại", 5, False),
-        (5, 6, 12, 9): ("giữ", "giữ", 12, False),
-        (5, 6, 12, 1): ("giữ", "giữ", 12, True),
+        (5, 6, 11): ("giữ", "giữ", 11, False, "LN"),
+        (5, -6, -1): ("giữ", "loại", 5, False, "L"),
+        (5, 6, 12, 9): ("giữ", "giữ", 12, False, "LN"),
+        (5, 6, 12, 1): ("giữ", "giữ", 12, True, "LN"),
     }.items():
         need(own(*args) == want, f"L and N {args}: {own(*args)}")
-    for args, bad_group, want in (((10, 13, -14.5), "N", ("giữ", "loại", 10, True)), ((3, 4, 20), "LN", ("giữ", "loại", 3, True)),
-                                  ((3, 4, 20), "N", ("giữ", "giữ", 20, True)), ((5, 6, 11), "LN", ("giữ", "loại", 5, False))):
-        need(own(*args, lost={**none, bad_group: 1}) == want, f"a lost cell in {bad_group} {args}")
+    # Runs without a cell: none, 1 to 4 and 5 or more in all codes with N, whichever group they are in.
+    for args, few, many in (
+            ((10, 13, -14.5), ("giữ", "xem thêm", 10, True, "N"), ("giữ", "loại", 10, True, "L")),
+            ((3, 4, 20), ("giữ", "xem thêm", 3, True, "LN"), ("giữ", "loại", 3, True, "L")),
+            ((-3, 4, 20), ("loại", "xem thêm", 0, True, "LN"), ("loại", "loại", 0, True, "")),
+            ((0.3, 4, -9), ("xem thêm", "xem thêm", 0, True, "N"), ("xem thêm", "loại", 0, True, "L")),
+            ((-9, 0.3, -20), ("loại", "xem thêm", 0, True, "N"), ("loại", "loại", 0, True, "")),
+            ((13, 10, -14.5), ("giữ", "loại", 13, True, "L"), ("giữ", "loại", 13, True, "L")),
+            ((-3, -4, -20), ("loại", "loại", 0, True, ""), ("loại", "loại", 0, True, "")),
+            ((5, 6, 11), ("giữ", "xem thêm", 5, False, "LN"), ("giữ", "loại", 5, False, "L")),
+            ((5, 0.3, 5.3), ("giữ", "xem thêm", 5, False, "LN"), ("giữ", "loại", 5, False, "L")),
+            ((5, -6, -1), ("giữ", "loại", 5, False, "L"), ("giữ", "loại", 5, False, "L"))):
+        for n, both, want in ((0, 0, own(*args)), (1, 0, few), (0, 1, few), (4, 0, few), (0, 4, few), (2, 2, few),
+                              (5, 0, many), (0, 5, many), (3, 2, many), (99, 99, many)):
+            got = own(*args, lost={"": 99, "L": 99, "N": n, "LN": both})
+            need(got == want, f"{n} + {both} runs without a cell {args}: {got}")
     result, text = read(files, make(dict(L=10, N=13), pair=-37.5))
     need(result == {**dict.fromkeys(THINGS, "loại"), "N": "giữ"} and "nền mới + N. Cộng tác dụng của N: ngắn hơn L00 khoảng 13.0 mm" in text,
          f"one of two things that fight {result}")
     need("| Cả L và N | 8 | -14.50 ± 0.51 | +0.00 ± 0.00 | 0 |" in text and "**L: loại. N: giữ.**" in text, "table of groups")
+
+    # The same from the runs themselves, with the losses in both groups and both seeds. Those of codes without N do not count.
+    where = ["L07", "L02" + TAIL, "L31", "L16" + TAIL, "L06"]
+    for pair, few, many in ((-37.5, "nền mới + L, nền mới + N. Cộng tác dụng của L: ngắn hơn L00 khoảng 10.0 mm", "nền mới + L. Cộng"),
+                            (0.0, "nền mới + L, nền mới + LN. Cộng tác dụng của L: ngắn hơn L00 khoảng 10.0 mm", "nền mới + L. Cộng")):
+        for count, n_word, last in ((0, "giữ", ""), (1, "xem thêm", few), (4, "xem thêm", few), (5, "loại", many)):
+            rows = make(dict(L=10, N=13), pair=pair)
+            for c in ["KT", "L00", "L04", "L05" + TAIL, "L15", "L24", *where[:count]]:
+                rows[files[3], c]["stats"] = {}
+            result, text = read(files, rows)
+            need(result["N"] == n_word and last in text, f"{count} runs without a cell, pair {pair}: {result}")
+            need(result["L"] == ("loại" if pair and not count else "giữ"), f"L with {count} runs without a cell, pair {pair}: {result}")
+            need((f"Các mã có N có {count} lượt không ra khối" in text) == (count > 0), "the reason is told")
 
     log = dict(large_s=14.5, late_starts=2, begun="tile", via_second=True, tile_mm=330.0)
     rows = make(dict(C=5))
