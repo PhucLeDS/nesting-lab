@@ -238,6 +238,11 @@ pub struct PeriodOptions {
     /// works. For the cell and for the ends.
     #[serde(default)]
     pub quick_polish: bool,
+    /// With `big_first`: put the pieces down in groups by size, the largest first. A
+    /// new group begins at 1/2, 1/4, 1/8, ... of the largest area, so many times.
+    /// Zero: two groups, cut at `SMALL`.
+    #[serde(default)]
+    pub size_cuts: usize,
     /// With `big_first`: without the small pieces the cell gets no shorter than the
     /// whole set would be at this density.
     #[serde(default = "dense")]
@@ -331,6 +336,7 @@ impl Default for PeriodOptions {
             quick_ends: false,
             quick_moves: false,
             quick_polish: false,
+            size_cuts: 0,
             dense: dense(),
         }
     }
@@ -373,6 +379,7 @@ impl PeriodOptions {
             && self.coarse <= 5.
             && self.reach_mm >= REACH_MM[0]
             && self.reach_mm <= 1000.
+            && self.size_cuts <= 8
             && (0.7..=0.95).contains(&self.dense)
     }
 
@@ -2726,6 +2733,20 @@ fn shortest(cells: Vec<Option<Cell>>, count: usize) -> Vec<Cell> {
     cells
 }
 
+/// Pieces that stand after each stage but the last one, if they come in groups that
+/// begin at 1/2, 1/4, ... of the largest area. `areas` has the largest one first.
+fn stages(areas: &[f64], cuts: usize) -> Vec<usize> {
+    let above = |k: usize| {
+        let least = areas[0] * 0.5f64.powi(k as i32);
+        areas.partition_point(|&area| area >= least)
+    };
+    let mut counts: Vec<_> = (1..=cuts).map(above).collect();
+    // A cut that adds no piece makes no stage, nor does one that leaves none out.
+    counts.dedup();
+    counts.retain(|&count| count < areas.len());
+    counts
+}
+
 impl Search<'_> {
     /// The densest cell of one run, by its period.
     fn cell(&self, seed: u64, clock: Clock, team: &Member) -> Option<Cell> {
@@ -2765,6 +2786,9 @@ impl Search<'_> {
         begin: Instant,
         clock: &Clock,
     ) -> Option<Pack<'_>> {
+        if self.opts.size_cuts > 0 {
+            return self.by_size(set, seed, begin, clock);
+        }
         let share = self.opts.big_first;
         let area = |i: usize| self.shapes[set[i].0].area;
         let largest = (0..set.len()).map(area).fold(0., f64::max);
@@ -2790,6 +2814,63 @@ impl Search<'_> {
         let mut full = Pack::new(self, all, set.len(), true, length, seed);
         (full.rng, full.grow) = (pack.rng, GROW[1]);
         full.put_down(small, false);
+        Some(full)
+    }
+
+    /// The same with more than two groups: each one goes between the pieces that
+    /// stand, and then all of them search on together.
+    fn by_size(
+        &self,
+        set: &[(usize, Pose)],
+        seed: u64,
+        begin: Instant,
+        clock: &Clock,
+    ) -> Option<Pack<'_>> {
+        let area = |i: usize| self.shapes[set[i].0].area;
+        let mut order: Vec<_> = (0..set.len()).collect();
+        order.sort_by(|&a, &b| area(b).total_cmp(&area(a)));
+        let areas: Vec<_> = order.iter().map(|&i| area(i)).collect();
+        let stages = stages(&areas, self.opts.size_cuts);
+        let share = self.opts.big_first;
+        if share <= 0. || stages.is_empty() {
+            return None;
+        }
+        let total = clock.end.saturating_duration_since(begin);
+        // A stage gets time for every piece that it moves.
+        let (moves, mut done) = (stages.iter().sum::<usize>(), 0);
+        let mut sorted: Vec<_> = order.iter().map(|&i| set[i]).collect();
+        let mut pack = self.at_random(sorted[..stages[0]].to_vec(), seed);
+        for (k, &count) in stages.iter().enumerate() {
+            done += count;
+            let early = Clock {
+                end: begin + total.mul_f64(share * done as f64 / moves as f64),
+                ..*clock
+            };
+            pack.floor = self.floor();
+            let found = pack.compress(Instant::now(), &early, None);
+            self.work.lock().unwrap().add(&pack.work);
+            let (length, pose) = match found {
+                Some(found) => found,
+                // The next stage may still get it clean.
+                None if k + 1 < stages.len() => (pack.length, pack.pose.clone()),
+                None => return None,
+            };
+            for (piece, p) in sorted.iter_mut().zip(pose) {
+                piece.1 = p;
+            }
+            let next = stages.get(k + 1).map_or(set.len(), |&next| next);
+            let mut wider = Pack::new(self, sorted[..next].to_vec(), next, true, length, seed);
+            (wider.rng, wider.grow) = (pack.rng, GROW[1]);
+            wider.put_down((count..next).collect(), false);
+            pack = wider;
+        }
+        // The threads trade poses, so the pieces need the order of the types again.
+        let mut all = set.to_vec();
+        for (&i, p) in order.iter().zip(&pack.pose) {
+            all[i].1 = *p;
+        }
+        let mut full = Pack::new(self, all, set.len(), true, pack.length, seed);
+        (full.rng, full.grow) = (pack.rng, GROW[1]);
         Some(full)
     }
 
@@ -3421,11 +3502,18 @@ mod tests {
     fn the_keys_of_the_second_package_are_off_by_default() {
         let old = r#"{"threads":4,"cell_s":82,"run_s":82,"cap_s":18,"keep_s":6,"gap_mm":1.01}"#;
         let old: PeriodOptions = serde_json::from_str(old).unwrap();
-        assert_eq!(old.dense, DENSE);
-        let new = PeriodOptions { dense: 0.9, ..old };
+        assert_eq!((old.size_cuts, old.dense), (0, DENSE));
+        let new = PeriodOptions {
+            size_cuts: 5,
+            dense: 0.9,
+            ..old
+        };
         assert!(new.valid());
         type Change = fn(&mut PeriodOptions, f64);
-        let bad: [(Change, &[f64]); 1] = [(|o, v| o.dense = v, &[0., 0.69, 0.96, f64::NAN])];
+        let bad: [(Change, &[f64]); 2] = [
+            (|o, v| o.size_cuts = v as usize, &[9.]),
+            (|o, v| o.dense = v, &[0., 0.69, 0.96, f64::NAN]),
+        ];
         for (change, values) in bad {
             for &v in values {
                 let mut opts = new.clone();
@@ -3964,6 +4052,95 @@ mod tests {
                 assert!((pack.length - least).abs() < 1e-9, "{dense}");
                 // Only the large pieces stop there.
                 assert_eq!(pack.floor, 0.);
+            });
+        }
+    }
+
+    /// The types come from small to large, so an order by size is not theirs.
+    const THREE_SIZES: &str = r#"{"L":3000,"W":420,"pieces":[
+        {"id":"s","quantity":5,"vertices":[[0,0],[40,0],[40,40],[0,40]]},
+        {"id":"m","quantity":2,"vertices":[[0,0],[80,0],[80,70],[0,70]]},
+        {"id":"l","quantity":3,"vertices":[[0,0],[140,0],[140,100],[0,100]]}]}"#;
+
+    #[test]
+    fn groups_by_size_have_as_many_pieces_as_counted_by_hand() {
+        // Three pieces of 14000 mm2, two of 5600 and five of 1600. The cuts lie at
+        // 7000, 3500, 1750, 875 and 437.5 mm2: the third one adds no piece to the
+        // second one, and from the fourth one on nothing is left out.
+        with(THREE_SIZES, &PeriodOptions::default(), |search| {
+            let kinds = random_set(search, 1).into_iter().map(|x| x.0);
+            let mut areas: Vec<_> = kinds.map(|t| search.shapes[t].area).collect();
+            areas.sort_by(|a, b| b.total_cmp(a));
+            assert_eq!(stages(&areas, 5), [3, 5]);
+            assert_eq!(stages(&areas, 1), [3]);
+        });
+        let areas = [16., 16., 9., 8., 7.9, 4., 2., 1., 0.4];
+        assert_eq!(stages(&areas, 5), [4, 6, 7, 8]);
+        assert_eq!(stages(&areas, 8), [4, 6, 7, 8]);
+        assert_eq!(stages(&areas, 2), [4, 6]);
+        assert!(stages(&[5.; 4], 5).is_empty());
+    }
+
+    #[test]
+    fn groups_by_size_come_back_in_the_order_of_the_types() {
+        let opts = PeriodOptions {
+            big_first: 0.5,
+            size_cuts: 5,
+            dense: 0.8,
+            ..Default::default()
+        };
+        assert!(opts.valid());
+        let cancel = AtomicBool::new(false);
+        let clock = |begin: Instant, s: f64| Clock {
+            end: begin + Duration::from_secs_f64(s),
+            cancel: &cancel,
+        };
+        with(THREE_SIZES, &opts, |search| {
+            let set = random_set(search, 1);
+            let n = set.len();
+            // The second time the first stage is over before it begins, and the
+            // next one goes on with what there is.
+            for late in [0., 4.] {
+                let begin = Instant::now() - Duration::from_secs_f64(late);
+                let end = clock(begin, 20.);
+                let mut pack = search.large_first(&set, 1, begin, &end).unwrap();
+                assert_eq!(pack.kind, set.iter().map(|x| x.0).collect::<Vec<_>>());
+                assert_eq!((pack.floor, pack.grow), (0., GROW[1]));
+                assert!(pack.length >= search.floor() - 1e-9);
+                // All but the last group stand clean, each piece at its own place.
+                pack.measure_all();
+                for (i, j) in (5..n).flat_map(|i| (5..n).map(move |j| (i, j))) {
+                    assert_eq!(pack.clash[i * n + j], 0., "{i} {j}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_cell_without_groups_or_time_for_them_starts_at_random() {
+        let cancel = AtomicBool::new(false);
+        let after = |s: f64| Clock {
+            end: Instant::now() + Duration::from_secs_f64(s),
+            cancel: &cancel,
+        };
+        let opts = |big_first| PeriodOptions {
+            big_first,
+            size_cuts: 5,
+            ..Default::default()
+        };
+        // Every piece has the same size, or the time is over before the last stage.
+        let equal = THREE_SIZES.replace("140", "40").replace("100", "40");
+        let equal = equal.replace("80", "40").replace("70", "40");
+        for (text, opts) in [(equal.as_str(), opts(0.25)), (THREE_SIZES, opts(1e-9))] {
+            assert!(opts.valid());
+            with(text, &opts, |search| {
+                let (begin, clock) = (Instant::now(), after(3.));
+                let set = random_set(search, 1);
+                assert!(search.large_first(&set, 1, begin, &clock).is_none());
+                let team = Team::new(after(60.).end);
+                let cell = search.cell(1, clock, &team.member(0)).unwrap();
+                let mut pack = Pack::new(search, cell.1, set.len(), true, cell.0, 1);
+                assert_eq!(pack.measure_all(), 0.);
             });
         }
     }
