@@ -18,7 +18,7 @@ use serde::Deserialize;
 use std::{
     f64::consts::{FRAC_PI_2, PI, TAU},
     sync::{
-        Mutex,
+        Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -27,11 +27,25 @@ use std::{
 
 /// Values per block. The compiler turns loops over a block into vector code.
 const LANES: usize = 8;
+/// Groups of samples to look at more closely, in one list.
+const MAX_OPEN: usize = 64;
 const FIELD_MM: f64 = 1.6;
 const NODE_MM: f32 = 1.2;
 const RIM_MM: f64 = 4.;
-/// Blocks of circles that are looked at before any of their samples.
-const PARTS: usize = 32;
+/// Two nodes of one grid cell differ by less than their distance, so no value in
+/// the cell is this much below the one at its nearest node.
+const CELL_MM: f32 = 1.4;
+/// Hulls that keep the gap and this much more: then no value that the field gives
+/// for a sample is below the gap.
+const HULL_MM: f32 = 1.25;
+/// How many of the deepest poles a glance looks at, and how far two of them must
+/// overlap so that samples of the outlines, `RIM_MM` apart, cannot miss it.
+const CORE: usize = 4;
+const SURE_MM: f32 = 12.;
+/// Snapping two points to their nodes, and `NODE_MM` once more.
+const SNAP_MM: f32 = 3.6;
+/// A sum that is above a limit by this share is above it in any order.
+const ABOVE: f64 = 1. + 1e-9;
 /// Wider than the circle around one group of rim samples, plus the gap.
 const FIELD_MARGIN_MM: f64 = 18.;
 const MAX_POLES: usize = 64;
@@ -45,8 +59,14 @@ const FAR: f32 = 8.;
 /// Random positions per move, near the piece and anywhere.
 const NEAR: usize = 40;
 const ANYWHERE: usize = 80;
-/// Positions that the coarse descent starts from.
+/// Positions that the coarse descent starts from, at most.
 const KEEP: usize = 3;
+/// With `quick_moves`, a descent gives up once its cost is above the best one of the
+/// same move by these factors, after 0, 4, 8, ... steps. Of the descents that are so
+/// far behind, about one in twenty would still win. And one from where the piece
+/// stands begins with steps shorter by the last number.
+const BEHIND: [f64; 6] = [f64::INFINITY, f64::INFINITY, 2., 1.5, 1.25, 1.2];
+const CLOSE: f64 = 0.5;
 /// Rounds without progress before a strike, and strikes before giving up.
 const PATIENCE: usize = 100;
 const STRIKES: usize = 2;
@@ -57,6 +77,25 @@ const QUIT_IDLE: usize = 25;
 const POOL: usize = 3;
 /// Share of a run that may leave the best layout to look elsewhere.
 const EXPLORE: f64 = 0.8;
+/// By this share of its length a cell gets shorter at a time during that.
+const STEP: f64 = 0.001;
+/// How far down the list of failed layouts the next one to go on from may be.
+const SPREAD: f64 = 0.25;
+/// The weight of an overlap grows by this factor, and by up to `RAISE` more for the
+/// largest one. The weight of a pair that keeps its gap shrinks by the last one.
+const GROWTH: f64 = 1.2;
+const RAISE: f64 = 0.8;
+const DECAY: f64 = 0.95;
+/// With `quick_polish`, a small step of the final polish may take so many rounds
+/// without progress: those that work mostly do so at once, and the next one cuts
+/// the cell elsewhere. The steps begin with the first of these shares of the length
+/// and stay between the other two. They change by the factors after a success and
+/// after a failure.
+const POLISH_ROUNDS: usize = 15;
+const POLISH: [f64; 3] = [2e-4, 5e-6, 5e-4];
+const PACE: [f64; 2] = [1.5, 0.8];
+/// Where the descents end, as shares of the shorter side: first and last pass.
+const FINE: [f64; 2] = [0.02, 0.001];
 /// Share of a run before the threads begin to share their best layout.
 const ALONE: f64 = 0.4;
 /// Share of `cell_s` that each of the short searches before the long one gets.
@@ -84,10 +123,18 @@ const TILE_GAP_MM: f64 = 1.01;
 /// change to the second one.
 const WAIT: f64 = 0.1;
 /// What begins this close to the cut gets loose: in the many short searches for
-/// an end, and in the last long one.
+/// an end, and in the last long one unless `reach_mm` says otherwise.
 const REACH_MM: [f64; 2] = [200., 350.];
 /// Loose pieces may move this far behind the last one of them.
 const ROOM_MM: f64 = 60.;
+/// What the two ends of a strip mostly add to it together, from the shortest to the
+/// longest, and how much too long a strip may be for the squeeze after it.
+const ENDS_MM: [f64; 2] = [15., 95.];
+const PRESS_MM: f64 = 30.;
+/// Left for the strips when a cell gets the time of the squeeze.
+const SPARE_S: f64 = 0.4;
+/// The last steps shorten a cell by up to this share of its length.
+const LAST: f64 = 0.005;
 /// Time of a short search, and the share of the time for ends that these get.
 const END_RUN_S: f64 = 1.5;
 const END_SHARE: f64 = 0.3;
@@ -149,6 +196,48 @@ pub struct PeriodOptions {
     /// Share of the random positions per move.
     #[serde(default = "all_samples")]
     pub samples: f64,
+    // Keys of the seventh study.
+    /// Give the time for the squeeze to the cell if no strip will need it.
+    #[serde(default)]
+    pub use_rest: bool,
+    /// Else give the squeeze so much of the time for the ends.
+    #[serde(default)]
+    pub press_more_s: f64,
+    /// Squeeze with long steps first.
+    #[serde(default)]
+    pub bold_press: bool,
+    /// Share of the time for the cell that may leave the best layout.
+    #[serde(default = "explore")]
+    pub explore: f64,
+    #[serde(default = "step")]
+    pub step: f64,
+    #[serde(default = "spread")]
+    pub spread: f64,
+    #[serde(default = "raise")]
+    pub raise: f64,
+    #[serde(default = "decay")]
+    pub decay: f64,
+    /// Positions per move that the coarse descent starts from.
+    #[serde(default = "keep")]
+    pub keep: usize,
+    /// Stop the descents at steps so many times as long.
+    #[serde(default = "all_samples")]
+    pub coarse: f64,
+    /// How far from the edge pieces get loose in the last long search for an end.
+    #[serde(default = "reach")]
+    pub reach_mm: f64,
+    /// Let `patience`, `strikes`, `quit_behind` and `samples` act on the ends too.
+    #[serde(default)]
+    pub quick_ends: bool,
+    /// Spend less time on the descents of a move: take the first of two opposite
+    /// steps that helps, and drop a descent that is far behind the best one. For the
+    /// cell and for the ends.
+    #[serde(default)]
+    pub quick_moves: bool,
+    /// Give up a small step of the final polish soon, and let the steps follow what
+    /// works. For the cell and for the ends.
+    #[serde(default)]
+    pub quick_polish: bool,
 }
 
 fn one_start() -> usize {
@@ -169,6 +258,34 @@ fn strikes() -> usize {
 
 fn all_samples() -> f64 {
     1.
+}
+
+fn explore() -> f64 {
+    EXPLORE
+}
+
+fn step() -> f64 {
+    STEP
+}
+
+fn spread() -> f64 {
+    SPREAD
+}
+
+fn raise() -> f64 {
+    RAISE
+}
+
+fn decay() -> f64 {
+    DECAY
+}
+
+fn keep() -> usize {
+    KEEP
+}
+
+fn reach() -> f64 {
+    REACH_MM[1]
 }
 
 impl Default for PeriodOptions {
@@ -192,6 +309,20 @@ impl Default for PeriodOptions {
             strikes: strikes(),
             quit_behind: false,
             samples: all_samples(),
+            use_rest: false,
+            press_more_s: 0.,
+            bold_press: false,
+            explore: explore(),
+            step: step(),
+            spread: spread(),
+            raise: raise(),
+            decay: decay(),
+            keep: keep(),
+            coarse: all_samples(),
+            reach_mm: reach(),
+            quick_ends: false,
+            quick_moves: false,
+            quick_polish: false,
         }
     }
 }
@@ -216,6 +347,23 @@ impl PeriodOptions {
             && self.strikes > 0
             && self.samples > 0.
             && self.samples <= 1.
+            && self.press_more_s >= 0.
+            && self.press_more_s <= 0.8 * self.cap_s
+            && self.explore > 0.
+            && self.explore < 1.
+            && self.step > 0.
+            && self.step <= 0.01
+            && self.spread > 0.
+            && self.spread <= 1.
+            && self.raise >= 0.
+            && self.raise <= 2.
+            && self.decay > 0.5
+            && self.decay <= 1.
+            && (1..=KEEP).contains(&self.keep)
+            && self.coarse >= 1.
+            && self.coarse <= 5.
+            && self.reach_mm >= REACH_MM[0]
+            && self.reach_mm <= 1000.
     }
 
     /// When short search `i` ends.
@@ -280,9 +428,11 @@ impl Field {
         }
     }
 
-    /// The value at the nearest node, at most `NODE_MM` off.
+    /// The value at the nearest node, at most `NODE_MM` off. Only for a point on
+    /// the grid, or the index is out of bounds.
+    #[inline]
     fn near(&self, x: f32, y: f32) -> f32 {
-        self.v[(y + 0.5) as usize * self.nx + (x + 0.5) as usize]
+        self.v[(y + 0.5) as i32 as usize * self.nx + (x + 0.5) as i32 as usize]
     }
 
     fn at(&self, x: f32, y: f32) -> f32 {
@@ -400,10 +550,13 @@ impl Group {
     }
 }
 
-/// Samples of an outline in groups, and the circles of these groups in blocks.
+/// Samples of an outline in groups, the circles of these groups in blocks, and the
+/// circles of these blocks in blocks again.
 struct Rim {
     groups: Vec<Group>,
     circles: Vec<[Block; 3]>,
+    /// Center, reach over the centers and reach over the whole circles.
+    outer: Vec<[Block; 4]>,
 }
 
 impl Rim {
@@ -425,22 +578,123 @@ impl Rim {
         }
         let circle = |g: &Group| [g.center[0], g.center[1], g.reach];
         let block = |c: &[Group]| [0, 1, 2].map(|d| std::array::from_fn(|k| circle(&c[k])[d]));
+        let circles: Vec<[Block; 3]> = groups.chunks(LANES).map(block).collect();
+        let around = |c: &[Block; 3]| {
+            let middle = |v: &Block| {
+                let low = v.iter().copied().fold(f32::MAX, f32::min);
+                0.5 * (low + v.iter().copied().fold(f32::MIN, f32::max))
+            };
+            let (x, y) = (middle(&c[0]), middle(&c[1]));
+            let far = |k: usize| (c[0][k] - x).hypot(c[1][k] - y);
+            let centers = (0..LANES).map(far).fold(0., f32::max);
+            let all = (0..LANES).map(|k| far(k) + c[2][k]).fold(0., f32::max);
+            [x, y, centers, all]
+        };
+        let around: Vec<_> = circles.iter().map(around).collect();
+        // Nothing gets close to the copies that fill the last block.
+        let copy = [0., 0., f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let outer = |c: &[[f32; 4]]| {
+            [0, 1, 2, 3].map(|d| std::array::from_fn(|k| c.get(k).unwrap_or(&copy)[d]))
+        };
         Self {
-            circles: groups.chunks(LANES).map(block).collect(),
+            outer: around.chunks(LANES).map(outer).collect(),
+            circles,
             groups,
         }
+    }
+}
+
+/// A convex outline: its corners, and its edges as the direction away from the
+/// piece and how far out the edge lies. Both in blocks.
+struct Hull {
+    corners: Vec<[Block; 2]>,
+    edges: Vec<[Block; 3]>,
+}
+
+impl Hull {
+    fn new(hull: &[Point]) -> Self {
+        let edges: Vec<[f32; 3]> = geom::edges(hull)
+            .filter_map(|(a, b)| {
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let length = d[0].hypot(d[1]);
+                // The hull runs counterclockwise.
+                let out = [d[1] / length, -d[0] / length];
+                let far = out[0] * a[0] + out[1] * a[1];
+                (length > 1e-6).then_some([out[0] as f32, out[1] as f32, far as f32])
+            })
+            .collect();
+        let corner = |c: &[Point], k: usize, d: usize| c.get(k).unwrap_or(&c[0])[d] as f32;
+        Self {
+            corners: (hull.chunks(LANES))
+                .map(|c| [0, 1].map(|d| std::array::from_fn(|k| corner(c, k, d))))
+                .collect(),
+            edges: (edges.chunks(LANES))
+                .map(|e| [0, 1, 2].map(|d| std::array::from_fn(|k| e.get(k).unwrap_or(&e[0])[d])))
+                .collect(),
+        }
+    }
+
+    /// How far another hull, turned at `t`, stays outside of this edge.
+    #[inline]
+    fn beyond(&self, edge: usize, b: &Self, (s, c): (f32, f32), t: [f32; 2]) -> f32 {
+        let [x, y, far] = self.edges[edge / LANES].map(|v| v[edge % LANES]);
+        // The direction as the other hull sees it.
+        let (u, v) = (c * x + s * y, c * y - s * x);
+        let mut least = [f32::INFINITY; LANES];
+        for [bx, by] in &b.corners {
+            for k in 0..LANES {
+                let d = u * bx[k] + v * by[k];
+                least[k] = if d < least[k] { d } else { least[k] };
+            }
+        }
+        let least = least
+            .iter()
+            .fold(f32::INFINITY, |a, &b| if b < a { b } else { a });
+        least + x * t[0] + y * t[1] - far
+    }
+
+    /// The edge that the other hull stays farthest away from.
+    fn widest(&self, b: &Self, (s, c): (f32, f32), t: [f32; 2]) -> (f32, usize) {
+        let mut best = (f32::NEG_INFINITY, 0);
+        for (part, [x, y, far]) in self.edges.iter().enumerate() {
+            let (mut u, mut v, mut out) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
+            for k in 0..LANES {
+                (u[k], v[k]) = (c * x[k] + s * y[k], c * y[k] - s * x[k]);
+                out[k] = x[k] * t[0] + y[k] * t[1] - far[k];
+            }
+            let mut least = [f32::INFINITY; LANES];
+            for [bx, by] in &b.corners {
+                for (bx, by) in bx.iter().zip(by) {
+                    for k in 0..LANES {
+                        let d = u[k] * bx + v[k] * by;
+                        least[k] = if d < least[k] { d } else { least[k] };
+                    }
+                }
+            }
+            for k in 0..LANES {
+                if least[k] + out[k] > best.0 {
+                    best = (least[k] + out[k], part * LANES + k);
+                }
+            }
+        }
+        best
     }
 }
 
 /// What the search reads about one type, around the area centroid.
 struct Form {
     hull: Vec<Point>,
+    sides: Hull,
     hull_area: f64,
     diameter: f32,
     /// Shorter side of the bounding box in the input position.
     side: f64,
     angles: Vec<f64>,
+    /// The turn by each of these angles, and the box around the piece then.
+    stand: Vec<((f64, f64), Box4)>,
     poles: Vec<Group>,
+    /// The deepest poles.
+    core: [Block; 3],
     rim: Rim,
     field: Field,
 }
@@ -473,37 +727,41 @@ impl Form {
         }
         let field = Field::new(&verts);
         let mut poles = Vec::new();
-        Group::split(field.poles(shape.area), &mut poles);
+        let all = field.poles(shape.area);
+        let deep = |d: usize| std::array::from_fn(|k| all.get(k).map_or(0., |p| p[d]));
+        let core = [deep(0), deep(1), deep(2)];
+        Group::split(all, &mut poles);
+        let stand = |&a: &f64| (a.sin_cos(), box_of(&hull, a.sin_cos()));
         Self {
+            stand: angles.iter().map(stand).collect(),
             hull_area: geom::area(&hull),
             diameter: diameter.fold(0., f64::max) as f32,
             side: size[0].min(size[1]),
             angles,
             rim: Rim::new(&verts),
+            sides: Hull::new(&hull),
             poles,
+            core,
             field,
             hull,
         }
     }
 
     /// Bounding box at a pose: low x, high x, low y, high y.
-    fn bounds(&self, p: &Pose) -> [f64; 4] {
-        let (sin, cos) = p.rot;
-        let mut b = [
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        for v in &self.hull {
-            let (x, y) = (v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos);
-            b = [b[0].min(x), b[1].max(x), b[2].min(y), b[3].max(y)];
-        }
-        [b[0] + p.x, b[1] + p.x, b[2] + p.y, b[3] + p.y]
+    fn bounds(&self, p: &Pose) -> Box4 {
+        shifted(&box_of(&self.hull, p.rot), p)
     }
 
-    /// Sum of the pole overlaps. `b` lies at `t`, turned.
-    fn depth(&self, b: &Self, (s, c): (f32, f32), t: [f32; 2], half: f32, soft: f32) -> f32 {
+    /// Sum of the pole overlaps. `b` lies at `t`, turned. A part of the sum is
+    /// enough once it reaches `limit`.
+    fn depth(
+        &self,
+        b: &Self,
+        (s, c): (f32, f32),
+        t: [f32; 2],
+        [half, soft]: [f32; 2],
+        limit: f32,
+    ) -> f32 {
         let place = |x: f32, y: f32| [c * x - s * y + t[0], s * x + c * y + t[1]];
         let mut sum = [0f32; LANES];
         for q in &b.poles {
@@ -516,13 +774,11 @@ impl Form {
                     continue;
                 }
                 let [x, y, r] = moved.get_or_insert_with(|| {
-                    let mut m = [[0f32; LANES]; 3];
-                    for k in 0..LANES {
-                        m[0][k] = c * q.x[k] - s * q.y[k] + t[0];
-                        m[1][k] = s * q.x[k] + c * q.y[k] + t[1];
-                        m[2][k] = q.r[k] + half;
-                    }
-                    m
+                    [
+                        std::array::from_fn(|k| c * q.x[k] - s * q.y[k] + t[0]),
+                        std::array::from_fn(|k| s * q.x[k] + c * q.y[k] + t[1]),
+                        std::array::from_fn(|k| q.r[k] + half),
+                    ]
                 });
                 for u in 0..LANES {
                     if p.r[u] <= 0. {
@@ -539,62 +795,175 @@ impl Form {
                     }
                 }
             }
+            if sum.iter().sum::<f32>() >= limit {
+                break;
+            }
         }
         sum.iter().sum()
     }
 
-    /// Distances from this piece to points that lie turned at `t`.
-    fn distances(&self, x: &Block, y: &Block, (s, c): (f32, f32), t: [f32; 2]) -> Block {
+    /// The first sample of this group that is closer than `gap` to this piece.
+    #[inline]
+    fn breaks(&self, g: &Group, (s, c): (f32, f32), t: [f32; 2], gap: f32) -> Option<usize> {
         let f = &self.field;
         let (s, c) = (s * f.inv, c * f.inv);
         let (ox, oy) = ((t[0] - f.lo[0]) * f.inv, (t[1] - f.lo[1]) * f.inv);
         let (mut u, mut v) = ([0f32; LANES], [0f32; LANES]);
         for k in 0..LANES {
-            let (a, b) = (c * x[k] - s * y[k] + ox, s * x[k] + c * y[k] + oy);
+            let (a, b) = (c * g.x[k] - s * g.y[k] + ox, s * g.x[k] + c * g.y[k] + oy);
             let (a, b) = (if a > 0. { a } else { 0. }, if b > 0. { b } else { 0. });
             u[k] = if a < f.hi[0] { a } else { f.hi[0] };
             v[k] = if b < f.hi[1] { b } else { f.hi[1] };
         }
-        std::array::from_fn(|k| f.at(u[k], v[k]))
+        (0..LANES).find(|&k| f.near(u[k], v[k]) < gap + CELL_MM && f.at(u[k], v[k]) < gap)
     }
 
-    /// Is all of this rim at least `gap` away from this piece?
-    fn clears(&self, rim: &Rim, rot: (f32, f32), t: [f32; 2], gap: f32) -> bool {
+    /// The same for all groups. Samples count through all of them. The first one of
+    /// a group also stands for a group that lies deep inside.
+    fn pierced(&self, rim: &Rim, rot: (f32, f32), t: [f32; 2], gap: f32) -> Option<usize> {
         let f = &self.field;
         let (s, c) = (rot.0 * f.inv, rot.1 * f.inv);
         let (ox, oy) = ((t[0] - f.lo[0]) * f.inv, (t[1] - f.lo[1]) * f.inv);
-        for (part, circles) in rim.circles.chunks(PARTS).enumerate() {
-            let mut open = [0u8; PARTS];
-            for (open, [x, y, reach]) in open.iter_mut().zip(circles) {
-                // Nothing outside the grid is close to the piece.
-                let (mut u, mut v, mut on_grid) = ([0f32; LANES], [0f32; LANES], [false; LANES]);
+        // Groups that may be too close, those with a close center apart.
+        let mut open = [[0u32; MAX_OPEN]; 2];
+        let mut count = [0; 2];
+        for (part, [x, y, centers, all]) in rim.outer.iter().enumerate() {
+            let (mut u, mut v, mut off) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
+            for k in 0..LANES {
+                (u[k], v[k]) = (c * x[k] - s * y[k] + ox, s * x[k] + c * y[k] + oy);
+                // How far a center is off the grid. Below zero on it.
+                let far = |x: f32, hi: f32| if -x > x - hi { -x } else { x - hi };
+                let (a, b) = (far(u[k], f.hi[0]), far(v[k], f.hi[1]));
+                off[k] = (if a > b { a } else { b }) - centers[k] * f.inv;
+            }
+            for k in (0..LANES).filter(|&k| off[k] < 0.01) {
+                let on = u[k] >= 0. && u[k] <= f.hi[0] && v[k] >= 0. && v[k] <= f.hi[1];
+                if on && f.near(u[k], v[k]) >= gap + all[k] + SNAP_MM {
+                    continue;
+                }
+                let part = part * LANES + k;
+                let [x, y, reach] = &rim.circles[part];
+                let (mut u, mut v, mut on) = ([0f32; LANES], [0f32; LANES], [false; LANES]);
                 for k in 0..LANES {
                     let (a, b) = (c * x[k] - s * y[k] + ox, s * x[k] + c * y[k] + oy);
                     (u[k], v[k]) = (a, b);
-                    on_grid[k] = (a >= 0.) & (a <= f.hi[0]) & (b >= 0.) & (b <= f.hi[1]);
+                    on[k] = (a >= 0.) & (a <= f.hi[0]) & (b >= 0.) & (b <= f.hi[1]);
                 }
-                if on_grid == [false; LANES] {
-                    continue;
-                }
-                for k in (0..LANES).filter(|&k| on_grid[k]) {
+                // Nothing outside the grid is close to the piece.
+                for k in (0..LANES).filter(|&k| on[k]) {
                     let d = f.near(u[k], v[k]) - gap;
-                    if d < -reach[k] - NODE_MM {
-                        return false;
-                    }
-                    *open |= u8::from(d < reach[k] + NODE_MM) << k;
-                }
-            }
-            for (i, open) in open.iter().enumerate().filter(|x| *x.1 > 0) {
-                for k in (0..LANES).filter(|k| open >> k & 1 > 0) {
-                    let g = &rim.groups[(part * PARTS + i) * LANES + k];
-                    let d = self.distances(&g.x, &g.y, rot, t);
-                    if d.iter().any(|&d| d < gap) {
-                        return false;
+                    if d < reach[k] + NODE_MM {
+                        let at = part * LANES + k;
+                        if d < -reach[k] - NODE_MM {
+                            return Some(at * LANES);
+                        }
+                        let far = usize::from(d >= 0.);
+                        if count[far] == MAX_OPEN {
+                            // Too many to keep, so look at this one now.
+                            if let Some(k) = self.breaks(&rim.groups[at], rot, t, gap) {
+                                return Some(at * LANES + k);
+                            }
+                            continue;
+                        }
+                        open[far][count[far]] = at as u32;
+                        count[far] += 1;
                     }
                 }
             }
         }
-        true
+        let open = (0..2).flat_map(|far| open[far][..count[far]].iter().map(|&at| at as usize));
+        open.into_iter().find_map(|at| {
+            let k = self.breaks(&rim.groups[at], rot, t, gap)?;
+            Some(at * LANES + k)
+        })
+    }
+
+    /// Does `pierced` find a sample if this one was too close a moment ago? A false
+    /// answer says nothing about the other groups.
+    #[inline]
+    fn pierced_by(&self, rim: &Rim, sample: usize, rot: (f32, f32), t: [f32; 2], gap: f32) -> bool {
+        let f = &self.field;
+        let (s, c) = (rot.0 * f.inv, rot.1 * f.inv);
+        let (ox, oy) = ((t[0] - f.lo[0]) * f.inv, (t[1] - f.lo[1]) * f.inv);
+        let place = |x: f32, y: f32| (c * x - s * y + ox, s * x + c * y + oy);
+        let on = |u: f32, v: f32| u >= 0. && u <= f.hi[0] && v >= 0. && v <= f.hi[1];
+        let (g, k) = (&rim.groups[sample / LANES], sample % LANES);
+        let (u, v) = place(g.center[0], g.center[1]);
+        if !on(u, v) {
+            return false;
+        }
+        let d = f.near(u, v) - gap;
+        if d >= g.reach + NODE_MM {
+            return false;
+        }
+        if d < -g.reach - NODE_MM {
+            return true;
+        }
+        let (u, v) = place(g.x[k], g.y[k]);
+        on(u, v) && f.at(u, v) < gap
+    }
+}
+
+/// Box around a turned hull whose center stays at the origin.
+fn box_of(hull: &[Point], (sin, cos): (f64, f64)) -> Box4 {
+    let mut b = [
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for v in hull {
+        let (x, y) = (v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos);
+        b = [b[0].min(x), b[1].max(x), b[2].min(y), b[3].max(y)];
+    }
+    b
+}
+
+fn shifted(b: &Box4, p: &Pose) -> Box4 {
+    [b[0] + p.x, b[1] + p.x, b[2] + p.y, b[3] + p.y]
+}
+
+/// The numbers that steer the removal of overlap, for a cell or for an end.
+struct Rules {
+    patience: usize,
+    strikes: usize,
+    quit_behind: bool,
+    /// Random positions per move, near the piece and anywhere.
+    samples: [usize; 2],
+    explore: f64,
+    step: f64,
+    spread: f64,
+    raise: f64,
+    decay: f64,
+    keep: usize,
+    fine: [f64; 2],
+    quick: bool,
+}
+
+impl Rules {
+    fn new(opts: &PeriodOptions, cell: bool) -> Self {
+        let plain = PeriodOptions::default();
+        // The numbers for how long to work on one layout, and all others.
+        let long = if cell || opts.quick_ends {
+            opts
+        } else {
+            &plain
+        };
+        let o = if cell { opts } else { &plain };
+        Self {
+            patience: long.patience,
+            strikes: long.strikes,
+            quit_behind: long.quit_behind,
+            samples: [NEAR, ANYWHERE].map(|n| (n as f64 * long.samples).round() as usize),
+            explore: o.explore,
+            step: o.step,
+            spread: o.spread,
+            raise: o.raise,
+            decay: o.decay,
+            keep: o.keep,
+            fine: FINE.map(|v| v * o.coarse),
+            quick: opts.quick_moves,
+        }
     }
 }
 
@@ -619,6 +988,27 @@ struct Pack<'a> {
     bounds: Vec<Box4>,
     /// The half-turned copy of every piece and its box.
     twin: Vec<(Pose, Box4)>,
+    /// The same boxes by side in blocks: those of all pieces, then those of all
+    /// copies. Boxes that fill the last block are close to nothing.
+    sides: Vec<[Block; 4]>,
+    /// Most that any pair keeps on top of `gap`.
+    most_extra: f64,
+    /// What stands close to the piece that `cost` looks at, and what does so during
+    /// one descent.
+    near: Vec<Near>,
+    ring: Ring,
+    /// Per piece, and then per copy: how much it added when a cost was last summed
+    /// up, and in which descent. The number of this descent, or zero outside of one.
+    last: Vec<(u32, f64)>,
+    descent: u32,
+    descents: u32,
+    /// Farthest that the next step of the descent moves an edge of the box.
+    stride: f64,
+    /// Per pair of pieces, and then of a piece and a copy: a sample of the outline
+    /// that was too close when the two last met.
+    seen: Vec<Seen>,
+    /// The turn that `cost` saw last, of which type, and the box around it.
+    stood: (usize, (f64, f64), Box4),
     /// Overlap, its weight and the size factor per pair.
     clash: Vec<f64>,
     weight: Vec<f64>,
@@ -632,6 +1022,7 @@ struct Pack<'a> {
     /// Least overlap that the last separation reached, and its poses.
     best: (f64, Vec<Pose>),
     opts: &'a PeriodOptions,
+    rules: Rules,
     /// No shorter than this, and the growth after a start that did not get clean.
     floor: f64,
     grow: f64,
@@ -680,6 +1071,68 @@ fn moved(p: &Pose, dx: f64, dy: f64) -> Pose {
 
 /// Low x, high x, low y, high y.
 type Box4 = [f64; 4];
+
+/// One repeat of a piece, or of a copy, close to the piece that gets a new place.
+#[derive(Clone, Copy)]
+struct Near {
+    /// Number of the piece, plus the count of pieces for a copy.
+    at: usize,
+    /// How far it is shifted, and its box there. The piece that gets the new place
+    /// and its copy move along, so for them the box is of no use.
+    x: f64,
+    b: Box4,
+    gap: f64,
+    /// What an overlap counts, that overlap, and a guess of the product.
+    factor: f64,
+    value: f64,
+    guess: f64,
+}
+
+/// For a short list that is mostly in order.
+fn largest_first(near: &mut [Near]) {
+    for k in 1..near.len() {
+        let mut at = k;
+        while at > 0 && near[at].guess > near[at - 1].guess {
+            near.swap(at, at - 1);
+            at -= 1;
+        }
+    }
+}
+
+/// The places around one descent.
+struct Ring {
+    descent: u32,
+    /// `near` holds all that comes close to a box within this one.
+    area: Box4,
+    near: Vec<Near>,
+}
+
+/// What told two pieces apart, or not, when they last met. It mostly does so again
+/// after a small step, and saves the look at all of both outlines.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// A sample of an outline that was too close to the other piece.
+    sample: u32,
+    /// An edge of a hull with the other piece beyond it, and in which descent it was
+    /// looked for.
+    edge: u32,
+    descent: u32,
+}
+
+const UNSEEN: u32 = u32::MAX;
+/// Of the first piece, not of the second one as without this mark. For edges it is
+/// the other way round.
+const TURNED: u32 = 1 << 31;
+
+impl Default for Seen {
+    fn default() -> Self {
+        Self {
+            sample: UNSEEN,
+            edge: UNSEEN,
+            descent: 0,
+        }
+    }
+}
 
 fn flipped(b: &Box4, height: f64) -> Box4 {
     [-b[1], -b[0], height - b[3], height - b[2]]
@@ -733,6 +1186,20 @@ impl<'a> Pack<'a> {
             free,
             bounds: vec![[0.; 4]; n],
             twin: vec![(Pose::new(0., 0., 0.), [0.; 4]); n],
+            sides: vec![[[f32::NAN; LANES]; 4]; 2 * n.div_ceil(LANES)],
+            most_extra: 0.,
+            near: Vec::new(),
+            ring: Ring {
+                descent: 0,
+                area: [0.; 4],
+                near: Vec::new(),
+            },
+            last: vec![(0, 0.); 2 * n],
+            descent: 0,
+            descents: 0,
+            stride: 0.,
+            seen: vec![Seen::default(); 2 * n * n],
+            stood: (usize::MAX, (0., 0.), [0.; 4]),
             clash: vec![0.; n * n],
             weight: vec![1.; n * n],
             scale,
@@ -742,6 +1209,7 @@ impl<'a> Pack<'a> {
             rng: Rng::new(seed),
             best: (f64::INFINITY, Vec::new()),
             opts: search.opts,
+            rules: Rules::new(search.opts, cell),
             floor: 0.,
             grow: GROW[0],
             quit_above: f64::INFINITY,
@@ -767,28 +1235,85 @@ impl<'a> Pack<'a> {
             turned(&self.pose[i], self.height),
             flipped(&self.bounds[i], self.height),
         );
+        let half = self.sides.len() / 2;
+        let (block, k) = (i / LANES, i % LANES);
+        for d in 0..4 {
+            self.sides[block][d][k] = self.bounds[i][d] as f32;
+            self.sides[half + block][d][k] = self.twin[i].1[d] as f32;
+        }
     }
 
-    /// Zero if both pieces keep the gap, else the root of the overlap measure.
-    fn touch(&self, a: &Form, p: &Pose, b: &Form, q: &Pose, gap: f64) -> f64 {
+    /// Zero if both pieces keep the gap, else the root of the overlap measure. Any
+    /// value from `enough` on only means "at least that". `seen` is a sample
+    /// to begin with, and gets the one that is too close now.
+    #[inline]
+    fn touch(
+        &self,
+        (a, p): (&Form, &Pose),
+        (b, q): (&Form, &Pose),
+        gap: f64,
+        enough: f64,
+        seen: &mut Seen,
+    ) -> f64 {
         let (dx, dy) = (q.x - p.x, q.y - p.y);
         let ((ps, pc), (qs, qc)) = (p.rot, q.rot);
         let rot = ((pc * qs - ps * qc) as f32, (pc * qc + ps * qs) as f32);
         let t = [(pc * dx + ps * dy) as f32, (pc * dy - ps * dx) as f32];
         let gap = gap as f32;
-        let soft = SOFT * a.diameter.max(b.diameter);
         let back = [(-qc * dx - qs * dy) as f32, (qs * dx - qc * dy) as f32];
         let turn = (-rot.0, rot.1);
-        if a.clears(&b.rim, rot, t, gap) && b.clears(&a.rim, turn, back, gap) {
-            return 0.;
+        let split = |at: u32| ((at & !TURNED) as usize, at & TURNED != 0);
+        let known = seen.sample != UNSEEN
+            && match split(seen.sample) {
+                (at, false) => a.pierced_by(&b.rim, at, rot, t, gap),
+                (at, true) => b.pierced_by(&a.rim, at, turn, back, gap),
+            };
+        if !known {
+            if seen.edge != UNSEEN {
+                let far = match split(seen.edge) {
+                    (at, false) => a.sides.beyond(at, &b.sides, rot, t),
+                    (at, true) => b.sides.beyond(at, &a.sides, turn, back),
+                };
+                if far >= gap + HULL_MM {
+                    return 0.;
+                }
+            }
+            let first = a.pierced(&b.rim, rot, t, gap).map(|at| at as u32);
+            let other = || b.pierced(&a.rim, turn, back, gap);
+            match first.or_else(|| other().map(|at| at as u32 | TURNED)) {
+                Some(at) => seen.sample = at,
+                None => {
+                    // Next time a line between the two may be enough.
+                    if self.descent > 0 && seen.descent != self.descent {
+                        seen.descent = self.descent;
+                        let (d, at) = a.sides.widest(&b.sides, rot, t);
+                        let (e, back) = b.sides.widest(&a.sides, turn, back);
+                        seen.edge = match d >= e {
+                            true => at as u32,
+                            false => back as u32 | TURNED,
+                        };
+                    }
+                    return 0.;
+                }
+            }
         }
-        let sum = a.depth(b, rot, t, 0.5 * gap, soft);
+        let soft = SOFT * a.diameter.max(b.diameter);
+        // The root of a sum from here on is at least `enough`.
+        let limit = match enough.is_finite() {
+            true => (enough * enough / PI * 1.0001) as f32,
+            false => f32::INFINITY,
+        };
+        let sum = a.depth(b, rot, t, [0.5 * gap, soft], limit);
         f64::from(std::f32::consts::PI * sum + soft * soft).sqrt()
+    }
+
+    fn meet(&self, i: usize, p: &Pose, j: usize, q: &Pose, gap: f64) -> f64 {
+        let (a, b) = ((self.form(i), p), (self.form(j), q));
+        self.touch(a, b, gap, f64::INFINITY, &mut Seen::default())
     }
 
     /// Overlap of piece `i` at `p`, with box `a`, and every repeat of piece `j`,
     /// which stands at `q` with box `b`.
-    #[inline]
     fn repeats(&self, i: usize, (p, a): (&Pose, &Box4), j: usize, (q, b): (&Pose, &Box4)) -> f64 {
         let gap = self.gap + self.extra[i * self.kind.len() + j];
         if b[2] >= a[3] + gap || b[3] <= a[2] - gap {
@@ -797,7 +1322,7 @@ impl<'a> Pack<'a> {
         if !self.cell {
             return match b[0] >= a[1] + gap || b[1] <= a[0] - gap {
                 true => 0.,
-                false => self.touch(self.form(i), p, self.form(j), q, gap),
+                false => self.meet(i, p, j, q, gap),
             };
         }
         let mut k = ((a[0] - gap - b[1]) / self.length).ceil();
@@ -807,7 +1332,7 @@ impl<'a> Pack<'a> {
             // A piece does not touch itself.
             if i != j || k != 0. || !std::ptr::eq(p, q) {
                 let at = moved(q, k * self.length, 0.);
-                sum += self.touch(self.form(i), p, self.form(j), &at, gap);
+                sum += self.meet(i, p, j, &at, gap);
             }
             k += 1.;
         }
@@ -856,20 +1381,288 @@ impl<'a> Pack<'a> {
         2. * (lost * self.form(i).hull_area).sqrt()
     }
 
-    /// Weighted overlap of piece `i` at `p`. Stops once it reaches `limit`.
-    fn cost(&self, i: usize, p: &Pose, limit: f64) -> f64 {
+    /// At least this much overlap, from the deepest poles alone. Zero if these leave
+    /// room for a doubt that the outlines touch at all.
+    fn at_least(&self, (a, p): (&Form, &Pose), (b, q): (&Form, &Pose), gap: f64) -> f64 {
+        let (dx, dy) = (q.x - p.x, q.y - p.y);
+        let ((ps, pc), (qs, qc)) = (p.rot, q.rot);
+        let (s, c) = ((pc * qs - ps * qc) as f32, (pc * qc + ps * qs) as f32);
+        let t = [(pc * dx + ps * dy) as f32, (pc * dy - ps * dx) as f32];
+        let ([ax, ay, ar], [bx, by, br]) = (&a.core, &b.core);
+        let (gap, soft) = (gap as f32, SOFT * a.diameter.max(b.diameter));
+        let (mut sum, mut most) = ([0f32; LANES], [0f32; LANES]);
+        for u in 0..CORE {
+            let (x, y) = (c * bx[u] - s * by[u] + t[0], s * bx[u] + c * by[u] + t[1]);
+            let r = br[u] + 0.5 * gap;
+            for k in 0..LANES {
+                let (dx, dy) = (ax[k] - x, ay[k] - y);
+                let own = ar[k] + 0.5 * gap;
+                let d = own + r - (dx * dx + dy * dy).sqrt();
+                let least = if own < r { own } else { r };
+                let on = (d >= soft) & (ar[k] > 0.) & (br[u] > 0.);
+                sum[k] += if on { d * least } else { 0. };
+                most[k] = if on & (d > most[k]) { d } else { most[k] };
+            }
+        }
+        if most.iter().all(|&d| d < gap + SURE_MM) {
+            return 0.;
+        }
+        f64::from(std::f32::consts::PI * 0.999 * sum.iter().sum::<f32>()).sqrt()
+    }
+
+    /// Weighted overlap of piece `i` at `p`. Stops once it reaches `limit`: any
+    /// value from there on only means "at least that". Below it the sum has the
+    /// order of the pieces, so its last digit does not depend on where the search
+    /// for a reason to stop began.
+    fn cost(&mut self, i: usize, p: &Pose, limit: f64) -> f64 {
+        if (self.stood.0, self.stood.1) != (self.kind[i], p.rot) {
+            self.stood = (self.kind[i], p.rot, box_of(&self.form(i).hull, p.rot));
+        }
+        let b = shifted(&self.stood.2, p);
+        let first = self.out_weight[i] * self.outside(i, &b);
+        if first >= limit {
+            return first;
+        }
+        if self.descent == 0 {
+            let mut near = std::mem::take(&mut self.near);
+            near.clear();
+            self.look_around(i, &b, &mut near);
+            let sum = self.add_up(i, (p, &b), first, limit, &mut near);
+            self.near = near;
+            return sum;
+        }
+        let mut ring = std::mem::take(&mut self.ring.near);
+        let [x0, x1, y0, y1] = self.ring.area;
+        if self.ring.descent != self.descent || b[0] < x0 || b[1] > x1 || b[2] < y0 || b[3] > y1 {
+            let m = 1.5 * self.stride;
+            self.ring.descent = self.descent;
+            self.ring.area = [b[0] - m, b[1] + m, b[2] - m, b[3] + m];
+            ring.clear();
+            self.look_around(i, &self.ring.area, &mut ring);
+            largest_first(&mut ring);
+        }
+        let sum = self.add_up(i, (p, &b), first, limit, &mut ring);
+        self.ring.near = ring;
+        sum
+    }
+
+    /// Everything whose box comes close to box `a` of piece `i`: the pieces in
+    /// their order, then the copies in the same order.
+    fn look_around(&self, i: usize, a: &Box4, near: &mut Vec<Near>) {
         let n = self.kind.len();
-        let b = self.form(i).bounds(p);
-        let mut sum = self.out_weight[i] * self.outside(i, &b);
-        let (weight, scale) = (&self.weight[i * n..][..n], &self.scale[i * n..][..n]);
-        for j in 0..n {
-            if sum >= limit {
-                break;
+        let row = i * n;
+        let extra = &self.extra[row..][..n];
+        let weight = &self.weight[row..][..n];
+        let scale = &self.scale[row..][..n];
+        // A quick look at eight boxes at once, with some room for its rounding. The
+        // exact test of the few that remain comes after it.
+        const ROOM: f32 = 1e-3;
+        let gap = (self.gap + self.most_extra) as f32 + 0.01;
+        let [x0, x1, y0, y1] = a.map(|v| v as f32);
+        let (x0, x1, y0, y1) = (x0 - gap, x1 + gap, y0 - gap, y1 + gap);
+        let per = 1. / self.length as f32;
+        let half = self.sides.len() / 2;
+        for copy in 0..if self.cell { 2 } else { 1 } {
+            for (part, side) in self.sides[copy * half..][..half].iter().enumerate() {
+                let mut hit = [0u8; LANES];
+                for k in 0..LANES {
+                    let up = (side[2][k] < y1) & (side[3][k] > y0);
+                    let along = if self.cell {
+                        // The numbers of the first and the last repeat that is close.
+                        let first = ((x0 - side[1][k]) * per - ROOM).ceil();
+                        first <= (x1 - side[0][k]) * per + ROOM
+                    } else {
+                        (side[0][k] < x1) & (side[1][k] > x0)
+                    };
+                    hit[k] = u8::from(up & along);
+                }
+                let mut bits = u64::from_le_bytes(hit);
+                if self.cell && i / LANES == part {
+                    // The new place of the piece itself is not among these boxes.
+                    bits |= 1 << (8 * (i % LANES));
+                }
+                while bits != 0 {
+                    let j = part * LANES + bits.trailing_zeros() as usize / 8;
+                    bits &= bits - 1;
+                    if weight[j] == 0. || j == i && !self.cell {
+                        continue;
+                    }
+                    let flip;
+                    let b = match (j == i, copy == 0) {
+                        (false, true) => &self.bounds[j],
+                        (false, false) => &self.twin[j].1,
+                        (true, true) => a,
+                        (true, false) => {
+                            flip = flipped(a, self.height);
+                            &flip
+                        }
+                    };
+                    let (at, own) = (copy * n + j, j == i && copy == 0);
+                    let (gap, factor) = (self.gap + extra[j], weight[j] * scale[j]);
+                    self.repeats_near((a, b), at, own, gap, factor, near);
+                }
             }
-            let v = self.pair(i, p, &b, j);
-            if v > 0. {
-                sum += v * weight[j] * scale[j];
+        }
+    }
+
+    /// The repeats of box `b` that come close to box `a`, without the first one if
+    /// that is the piece itself.
+    #[inline]
+    fn repeats_near(
+        &self,
+        (a, b): (&Box4, &Box4),
+        at: usize,
+        own: bool,
+        gap: f64,
+        factor: f64,
+        near: &mut Vec<Near>,
+    ) {
+        if b[2] >= a[3] + gap || b[3] <= a[2] - gap {
+            return;
+        }
+        let up = a[3].min(b[3]) - a[2].max(b[2]) + gap;
+        let mut push = |x: f64| {
+            let wide = a[1].min(b[1] + x) - a[0].max(b[0] + x) + gap;
+            // Two boxes hold about this much more than what lies in them overlaps.
+            let guess = 0.3 * factor * (wide * up).max(0.).sqrt();
+            let guess = match self.last[at] {
+                (descent, value) if descent == self.descent && descent > 0 => value,
+                _ => guess,
+            };
+            near.push(Near {
+                at,
+                x,
+                b: [b[0] + x, b[1] + x, b[2], b[3]],
+                gap,
+                factor: if own { 0.5 * factor } else { factor },
+                value: 0.,
+                guess,
+            });
+        };
+        if !self.cell {
+            if !(b[0] >= a[1] + gap || b[1] <= a[0] - gap) {
+                push(0.);
             }
+            return;
+        }
+        let mut k = ((a[0] - gap - b[1]) / self.length).ceil();
+        let last = (a[1] + gap - b[0]) / self.length;
+        while k <= last {
+            if !own || k != 0. {
+                push(k * self.length);
+            }
+            k += 1.;
+        }
+    }
+
+    /// The cost from what stands close. The largest parts come first, as most
+    /// places are worse than the best one so far and need no more than that.
+    fn add_up(
+        &mut self,
+        i: usize,
+        (p, a): (&Pose, &Box4),
+        first: f64,
+        limit: f64,
+        near: &mut [Near],
+    ) -> f64 {
+        let n = self.kind.len();
+        let bar = limit * ABOVE;
+        let mut sum = first;
+        let form = self.form(i);
+        for done in 0..near.len() {
+            // The list of a descent is in order, and most others need only a few.
+            if self.descent == 0 {
+                let mut next = done;
+                for k in done + 1..near.len() {
+                    if near[k].guess > near[next].guess {
+                        next = k;
+                    }
+                }
+                near.swap(done, next);
+            }
+            let x = &mut near[done];
+            x.value = 0.;
+            let j = x.at % n;
+            let (q, b) = if j != i {
+                let q = if x.at < n {
+                    &self.pose[j]
+                } else {
+                    &self.twin[j].0
+                };
+                (moved(q, x.x, 0.), x.b)
+            } else {
+                let (q, b) = match x.at < n {
+                    true => (*p, *a),
+                    false => (turned(p, self.height), flipped(a, self.height)),
+                };
+                (moved(&q, x.x, 0.), [b[0] + x.x, b[1] + x.x, b[2], b[3]])
+            };
+            let gap = x.gap;
+            if b[0] >= a[1] + gap || b[1] <= a[0] - gap || b[2] >= a[3] + gap || b[3] <= a[2] - gap
+            {
+                continue;
+            }
+            let enough = (bar - sum) / x.factor;
+            // A random place mostly overlaps so much that a glance tells.
+            if self.descent == 0
+                && enough.is_finite()
+                && self.at_least((form, p), (self.form(j), &q), gap) >= enough
+            {
+                return limit.max(sum + enough * x.factor);
+            }
+            let seen = 2 * n * i + x.at;
+            let mut known = self.seen[seen];
+            let value = self.touch((form, p), (self.form(j), &q), gap, enough, &mut known);
+            self.seen[seen] = known;
+            if value >= enough {
+                return limit.max(sum + value * x.factor);
+            }
+            x.value = value;
+            sum += value * x.factor;
+        }
+        for x in near.iter_mut() {
+            x.guess = x.value * x.factor;
+            if self.descent > 0 {
+                self.last[x.at] = (self.descent, x.guess);
+            }
+        }
+        if self.descent > 0 {
+            largest_first(near);
+        }
+        // Once more in the order of the pieces, so that equal places get equal sums.
+        let mut parts = [(0, 0., 0.); 16];
+        let mut count = 0;
+        let mut all = Vec::new();
+        for x in near.iter().filter(|x| x.value > 0.) {
+            if count < parts.len() {
+                parts[count] = (x.at, x.x, x.value);
+                count += 1;
+            } else {
+                all.push((x.at, x.x, x.value));
+            }
+        }
+        let parts = if all.is_empty() {
+            &mut parts[..count]
+        } else {
+            all.extend(parts);
+            &mut all[..]
+        };
+        parts.sort_unstable_by(|a, b| {
+            ((a.0 % n, a.0).cmp(&(b.0 % n, b.0))).then(a.1.total_cmp(&b.1))
+        });
+        let mut sum = first;
+        for all in parts.chunk_by(|a, b| a.0 % n == b.0 % n) {
+            let part = |copy: bool| {
+                let own = all.iter().filter(|x| (x.0 >= n) == copy);
+                own.fold(0., |sum, x| sum + x.2)
+            };
+            let j = all[0].0 % n;
+            let v = if j == i {
+                0.5 * part(false)
+            } else {
+                part(false)
+            } + part(true);
+            sum += v * self.weight[i * n + j] * self.scale[i * n + j];
         }
         sum
     }
@@ -915,9 +1708,15 @@ impl<'a> Pack<'a> {
     /// fit the height there.
     fn sample(&mut self, i: usize, near: Option<[f64; 4]>) -> Option<Pose> {
         let form = self.form(i);
-        let a = form.angles[self.rng.below(form.angles.len())];
-        let mut p = Pose::new(0., 0., a);
-        let b = form.bounds(&p);
+        let k = self.rng.below(form.angles.len());
+        let (rot, b) = form.stand[k];
+        let a = form.angles[k];
+        let mut p = Pose {
+            x: 0.,
+            y: 0.,
+            a,
+            rot,
+        };
         let [x0, x1, y0, y1] = near.unwrap_or([
             f64::NEG_INFINITY,
             f64::INFINITY,
@@ -940,10 +1739,12 @@ impl<'a> Pack<'a> {
         }
         p.x = lo + self.rng.unit() * (hi - lo);
         p.y = low + self.rng.unit() * (high - low);
+        self.stood = (self.kind[i], rot, b);
         Some(p)
     }
 
-    /// Coordinate descent with steps that grow on success and halve on failure.
+    /// Coordinate descent with steps that grow on success and halve on failure. It
+    /// gives up early if it is far behind `beat`.
     fn descend(
         &mut self,
         i: usize,
@@ -951,10 +1752,23 @@ impl<'a> Pack<'a> {
         mut value: f64,
         step: [f64; 2],
         turn: [f64; 2],
+        beat: f64,
     ) -> f64 {
         let (mut sx, mut sy, mut sa) = (step[0], step[0], turn[0]);
         let mut way = self.rng.below(6);
+        // What the last place touched tells what the next one will touch.
+        self.descents += 1;
+        self.descent = self.descents;
+        let far = 0.5 * f64::from(self.form(i).diameter);
+        let quick = self.rules.quick;
+        // Which of two opposite steps helped last, per way.
+        let mut second = [false; 5];
+        let mut steps = 0;
         while value > 0. && (sx >= step[1] || sy >= step[1] || sa >= turn[1]) {
+            if value > BEHIND[(steps / 4).min(BEHIND.len() - 1)] * beat {
+                break;
+            }
+            steps += 1;
             let (a, b) = match way {
                 0 => (moved(p, sx, 0.), moved(p, -sx, 0.)),
                 1 => (moved(p, 0., sy), moved(p, 0., -sy)),
@@ -962,9 +1776,16 @@ impl<'a> Pack<'a> {
                 3 => (moved(p, -sx, sy), moved(p, sx, -sy)),
                 _ => (Pose::new(p.x, p.y, p.a + sa), Pose::new(p.x, p.y, p.a - sa)),
             };
+            self.stride = sx.max(sy) + far * sa;
+            let second = &mut second[way.min(4)];
+            let (a, b) = if *second { (b, a) } else { (a, b) };
             let va = self.cost(i, &a, value);
-            let vb = self.cost(i, &b, value.min(va));
+            let vb = match quick && va < value {
+                true => f64::INFINITY,
+                false => self.cost(i, &b, value.min(va)),
+            };
             let better = va.min(vb) < value;
+            *second ^= quick && better && vb < va;
             if better {
                 (*p, value) = if va <= vb { (a, va) } else { (b, vb) };
             }
@@ -979,12 +1800,13 @@ impl<'a> Pack<'a> {
                 way = self.rng.below(6);
             }
         }
+        self.descent = 0;
         value
     }
 
     /// Move piece `i` to the best place found. False if none is better.
     fn relocate(&mut self, i: usize) -> bool {
-        let old = self.cost(i, &self.pose[i], f64::INFINITY);
+        let old = self.cost(i, &{ self.pose[i] }, f64::INFINITY);
         if old <= 0. {
             return false;
         }
@@ -1006,22 +1828,31 @@ impl<'a> Pack<'a> {
             found: Vec::with_capacity(KEEP + 1),
             near: 0.05 * side,
             period: self.cell.then_some(self.length),
+            most: self.rules.keep,
         };
         if let Some(old) = old {
             kept.add(old, self.pose[i]);
         }
-        let [close, anywhere] = [NEAR, ANYWHERE].map(|n| match self.cell {
-            true => (n as f64 * self.opts.samples).round() as usize,
-            false => n,
-        });
+        let ([close, anywhere], [coarse, fine]) = (self.rules.samples, self.rules.fine);
         for near in std::iter::repeat_n(here, close).chain(std::iter::repeat_n(None, anywhere)) {
             if let Some(p) = self.sample(i, near) {
                 let v = self.cost(i, &p, kept.limit());
                 kept.add(v, p);
             }
         }
+        let mut beat = f64::INFINITY;
         for (v, mut p) in kept.found.clone() {
-            let v = self.descend(i, &mut p, v, [0.25 * side, 0.02 * side], [0.0873, 0.01745]);
+            // Where the piece stands it has mostly settled before.
+            let first = match self.rules.quick && old == Some(v) {
+                true => CLOSE,
+                false => 1.,
+            };
+            let step = [0.25 * first * side, coarse * side];
+            let turn = [0.0873 * first, 0.8725 * coarse];
+            let v = self.descend(i, &mut p, v, step, turn, beat);
+            if self.rules.quick {
+                beat = beat.min(v);
+            }
             kept.add(v, p);
         }
         let &(v, mut p) = kept.found.first()?;
@@ -1029,8 +1860,9 @@ impl<'a> Pack<'a> {
             i,
             &mut p,
             v,
-            [0.005 * side, 0.001 * side],
-            [0.00873, 0.000873],
+            [0.005 * side, fine * side],
+            [0.00873, 0.873 * fine],
+            f64::INFINITY,
         );
         Some((v, p))
     }
@@ -1064,8 +1896,12 @@ impl<'a> Pack<'a> {
         if most <= 0. {
             return;
         }
+        let (raise, decay) = (self.rules.raise, self.rules.decay);
         let next = |w: f64, v: f64| {
-            let factor = if v > 0. { 1.2 + 0.8 * v / most } else { 0.95 };
+            let factor = match v > 0. {
+                true => GROWTH + raise * v / most,
+                false => decay,
+            };
             (w * factor).max(1.)
         };
         for i in 0..self.free {
@@ -1157,6 +1993,7 @@ impl<'a> Pack<'a> {
         team: Option<&Member>,
     ) -> bool {
         self.extra.fill(0.);
+        self.most_extra = 0.;
         for _ in 0..REPAIRS {
             if !self.separate(patience, strikes, clock, team) {
                 return false;
@@ -1193,6 +2030,7 @@ impl<'a> Pack<'a> {
         for &(i, j, more) in &close {
             self.extra[i * n + j] += more;
             self.extra[j * n + i] = self.extra[i * n + j];
+            self.most_extra = self.most_extra.max(self.extra[i * n + j]);
         }
         close.is_empty()
     }
@@ -1438,10 +2276,13 @@ impl<'a> Pack<'a> {
     /// Shorten as far as the clock allows and return the shortest clean layout.
     /// The shares of the time count from `begin`.
     fn compress(&mut self, begin: Instant, clock: &Clock, team: Option<&Member>) -> Option<Layout> {
-        let total = clock.end.saturating_duration_since(begin).as_secs_f64();
-        let passed = |share: f64| begin.elapsed().as_secs_f64() >= share * total;
+        let mut clock = *clock;
+        let mut total = clock.end.saturating_duration_since(begin).as_secs_f64();
+        let rules = &self.rules;
+        let (explore, step, spread) = (rules.explore, rules.step, rules.spread);
+        let (patience, strikes, quit) = (rules.patience, rules.strikes, rules.quit_behind);
         let mut best = (f64::INFINITY, Vec::new());
-        while !self.clean(PATIENCE, STRIKES, clock, team) {
+        while !self.clean(PATIENCE, STRIKES, &clock, team) {
             // Only a random start gets here. Take what others have found by now,
             // or give it more room.
             if team.is_some_and(|t| t.trade(&mut best)) {
@@ -1455,23 +2296,34 @@ impl<'a> Pack<'a> {
         }
         let mut best = (self.length, self.pose.clone());
         let mut pool: Vec<(f64, Vec<Pose>)> = Vec::new();
-        let early = Clock {
-            end: begin + Duration::from_secs_f64(EXPLORE * total),
-            ..*clock
+        let mut early = Clock {
+            end: begin + Duration::from_secs_f64(explore * total),
+            ..clock
         };
-        let (patience, strikes, quit) = match self.cell {
-            true => (self.opts.patience, self.opts.strikes, self.opts.quit_behind),
-            false => (PATIENCE, STRIKES, false),
-        };
+        let mut asked = false;
         // Large steps first, then small ones that may leave the best layout.
         let mut fast = true;
         self.shorten(0.01 * best.0);
-        while !passed(EXPLORE) && !clock.out() && best.0 > self.floor {
+        while !clock.out() && best.0 > self.floor {
+            if early.out() {
+                // Once, a cell may get the time that nothing else needs.
+                let more = match team {
+                    Some(team) if !asked => team.more(best.0),
+                    _ => 0.,
+                };
+                if more <= 0. {
+                    break;
+                }
+                asked = true;
+                total += more;
+                clock.end += Duration::from_secs_f64(more);
+                early.end = begin + Duration::from_secs_f64(explore * total);
+            }
             if team.is_some_and(|t| t.trade(&mut best)) {
                 (fast, self.length) = (false, best.0);
                 self.pose.clone_from(&best.1);
                 pool.clear();
-                self.shorten(0.001 * best.0);
+                self.shorten(step * best.0);
             }
             let quits = self.work.quits;
             if quit && !fast && pool.len() >= POOL {
@@ -1487,12 +2339,12 @@ impl<'a> Pack<'a> {
                 self.work.shortened += 1;
                 best = (self.length, self.pose.clone());
                 pool.clear();
-                self.shorten(if fast { 0.01 } else { 0.001 } * best.0);
+                self.shorten(if fast { 0.01 } else { step } * best.0);
             } else if fast {
                 fast = false;
                 self.pose.clone_from(&best.1);
                 self.length = best.0;
-                self.shorten(0.001 * best.0);
+                self.shorten(step * best.0);
             } else if self.blocked() {
                 break;
             } else {
@@ -1501,24 +2353,41 @@ impl<'a> Pack<'a> {
                     let at = pool.partition_point(|x| x.0 < self.best.0);
                     pool.insert(at, self.best.clone());
                 }
-                let u = (self.rng.normal().abs() * 0.25).min(0.999);
+                let u = (self.rng.normal().abs() * spread).min(0.999);
                 self.pose
                     .clone_from(&pool[(u * pool.len() as f64) as usize].1);
                 self.swap();
             }
         }
+        let mut small = POLISH[0];
         while !clock.out() && best.0 > self.floor {
             if let Some(team) = team {
                 team.trade(&mut best);
             }
-            let late = (begin.elapsed().as_secs_f64() / total - EXPLORE) / (1. - EXPLORE);
+            if self.opts.quick_polish {
+                self.pose.clone_from(&best.1);
+                self.length = best.0;
+                self.shorten(small * best.0);
+                if self.blocked() {
+                    break;
+                }
+                if self.clean(POLISH_ROUNDS, 1, &clock, team) {
+                    self.work.shortened += 1;
+                    best = (self.length, self.pose.clone());
+                    small = (small * PACE[0]).min(POLISH[2]);
+                } else if !team.is_some_and(|t| t.beats(self.length)) {
+                    small = (small * PACE[1]).max(POLISH[1]);
+                }
+                continue;
+            }
+            let late = (begin.elapsed().as_secs_f64() / total - explore) / (1. - explore);
             self.pose.clone_from(&best.1);
             self.length = best.0;
             self.shorten((5e-4 + (1e-5 - 5e-4) * late.clamp(0., 1.)) * best.0);
             if self.blocked() {
                 break;
             }
-            if self.clean(PATIENCE, STRIKES + 1, clock, team) {
+            if self.clean(PATIENCE, STRIKES + 1, &clock, team) {
                 self.work.shortened += 1;
                 best = (self.length, self.pose.clone());
             }
@@ -1573,6 +2442,24 @@ struct Team {
     from: Instant,
     main: Board,
     second: Option<Second>,
+    rest: Option<Rest>,
+}
+
+/// Time that a cell may get in the end, for a sheet of this length.
+struct Rest {
+    seconds: f64,
+    sheet: f64,
+    /// What the first thread that asked for it was told.
+    given: OnceLock<f64>,
+}
+
+/// May a strip of this cell be so little too long that the squeeze can help it? The
+/// ends come later, so all lengths they may have count, and what the last steps
+/// still take off the cell.
+fn needs_press(sheet: f64, period: f64) -> bool {
+    let set = 0.5 * period;
+    let rest = sheet % set;
+    rest < ENDS_MM[1] || set - rest <= PRESS_MM - ENDS_MM[0] + LAST * sheet
 }
 
 /// The second best cell of a team, for half of its threads.
@@ -1601,6 +2488,7 @@ impl Team {
             from,
             main: Board::new(),
             second: None,
+            rest: None,
         }
     }
 
@@ -1642,6 +2530,19 @@ struct Member<'a> {
 }
 
 impl Member<'_> {
+    /// Seconds that the search for the cell gets on top, the same for all threads.
+    fn more(&self, length: f64) -> f64 {
+        self.team.rest.as_ref().map_or(0., |rest| {
+            *rest.given.get_or_init(|| {
+                let period = self.team.main.length().min(length);
+                match needs_press(rest.sheet, period) {
+                    true => 0.,
+                    false => rest.seconds,
+                }
+            })
+        })
+    }
+
     /// Does this thread work on the second cell now, or should it?
     fn splits(&self, second: &Second) -> bool {
         self.id >= second.first
@@ -1710,11 +2611,13 @@ struct Kept {
     found: Vec<(f64, Pose)>,
     near: f64,
     period: Option<f64>,
+    /// How many.
+    most: usize,
 }
 
 impl Kept {
     fn limit(&self) -> f64 {
-        self.found.get(KEEP - 1).map_or(f64::INFINITY, |f| f.0)
+        self.found.get(self.most - 1).map_or(f64::INFINITY, |f| f.0)
     }
 
     fn add(&mut self, v: f64, p: Pose) {
@@ -1736,7 +2639,7 @@ impl Kept {
         }
         let at = self.found.partition_point(|f| f.0 <= v);
         self.found.insert(at, (v, p));
-        self.found.truncate(KEEP);
+        self.found.truncate(self.most);
     }
 }
 
@@ -1912,7 +2815,8 @@ impl Search<'_> {
             let rest = cells
                 .iter()
                 .flat_map(|cell| copies(cell, period, from, from + period));
-            rest.into_iter().all(|x| self.left(&x) >= REACH_MM[1])
+            rest.into_iter()
+                .all(|x| self.left(&x) >= self.opts.reach_mm)
         };
         (1..most).find(holds_all).unwrap_or(most.max(1))
     }
@@ -2035,7 +2939,7 @@ impl Search<'_> {
                 period,
                 sets,
                 start,
-                REACH_MM[1],
+                self.opts.reach_mm,
                 seed,
                 clock,
                 Some(&team.member(i % threads)),
@@ -2108,11 +3012,20 @@ pub fn find(
     let teams: Vec<_> = (0..runs)
         .map(|r| {
             let team = Team::new(until(opts.share_s(r, run_s)).end);
-            let fine = until(run_s * (r as f64 + EXPLORE)).end;
-            match opts.second_cell {
+            let fine = until(run_s * (r as f64 + opts.explore)).end;
+            let mut team = match opts.second_cell {
                 true => team.with_second(threads, WAIT * run_s, fine),
                 false => team,
+            };
+            if opts.use_rest && runs == 1 {
+                let all = clock.end.saturating_duration_since(begin).as_secs_f64();
+                team.rest = Some(Rest {
+                    seconds: all - opts.cell_s - opts.cap_s - SPARE_S,
+                    sheet: inst.l,
+                    given: OnceLock::new(),
+                });
             }
+            team
         })
         .collect();
     let tile = tile.map(|tile| from_tile(shapes, &forms, tile));
@@ -2163,7 +3076,11 @@ pub fn find(
     work.second_cell = teams.iter().any(Team::has_split);
     let (period, set) = cells.into_iter().min_by(shorter).flatten()?;
     let sets = search.end_sets(period, &set);
-    let end = until(begin.elapsed().as_secs_f64() + opts.cap_s);
+    let cap_s = match needs_press(inst.l, period) {
+        true => opts.cap_s - opts.press_more_s,
+        false => opts.cap_s,
+    };
+    let end = until(begin.elapsed().as_secs_f64() + cap_s);
     let ends = search.ends(period, &set, sets, threads, seed + 1000, end);
     Some(Repeat {
         height: inst.w,
@@ -2449,6 +3366,314 @@ mod tests {
         assert!(!with(50, 0, 0.5).valid());
         for bad in [0., -0.5, 1.5, f64::NAN] {
             assert!(!with(50, 1, bad).valid());
+        }
+    }
+
+    #[test]
+    fn the_keys_of_the_seventh_study_are_off_by_default() {
+        let old = r#"{"threads":4,"cell_s":82,"run_s":82,"cap_s":18,"keep_s":6,"gap_mm":1.01}"#;
+        let old: PeriodOptions = serde_json::from_str(old).unwrap();
+        assert!(!old.use_rest && !old.bold_press && !old.quick_ends);
+        assert!(!old.quick_moves && !old.quick_polish);
+        assert_eq!((old.press_more_s, old.coarse, old.keep), (0., 1., KEEP));
+        let numbers = [old.explore, old.step, old.spread, old.raise, old.decay];
+        assert_eq!(numbers, [0.8, 0.001, 0.25, 0.8, 0.95]);
+        assert_eq!(old.reach_mm, REACH_MM[1]);
+        assert!(old.valid());
+        type Change = fn(&mut PeriodOptions, f64);
+        let bad: [(Change, &[f64]); 10] = [
+            (|o, v| o.press_more_s = v, &[-1., 16., f64::NAN]),
+            (|o, v| o.explore = v, &[0., 1., f64::NAN]),
+            (|o, v| o.step = v, &[0., 0.02, f64::NAN]),
+            (|o, v| o.spread = v, &[0., 1.5, f64::NAN]),
+            (|o, v| o.raise = v, &[-0.1, 3., f64::NAN]),
+            (|o, v| o.decay = v, &[0.5, 1.1, f64::NAN]),
+            (|o, v| o.keep = v as usize, &[0., 4.]),
+            (|o, v| o.coarse = v, &[0.5, 6., f64::NAN]),
+            (|o, v| o.reach_mm = v, &[100., 2000., f64::NAN]),
+            (|o, v| o.samples = v, &[0., f64::NAN]),
+        ];
+        for (change, values) in bad {
+            for &v in values {
+                let mut opts = old.clone();
+                change(&mut opts, v);
+                assert!(!opts.valid(), "{opts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_numbers_for_a_cell_leave_the_ends_alone() {
+        let new = PeriodOptions {
+            patience: 35,
+            strikes: 1,
+            quit_behind: true,
+            samples: 0.35,
+            explore: 0.9,
+            step: 0.002,
+            spread: 0.5,
+            raise: 0.3,
+            decay: 0.9,
+            keep: 2,
+            coarse: 2.,
+            ..Default::default()
+        };
+        assert!(new.valid());
+        let all = |r: Rules| {
+            let long = (r.patience, r.strikes, r.quit_behind, r.samples);
+            let rest = [r.explore, r.step, r.spread, r.raise, r.decay];
+            (long, rest, r.keep, r.fine)
+        };
+        let plain = ((PATIENCE, STRIKES, false, [NEAR, ANYWHERE]), 3, FINE);
+        let short = (35, 1, true, [14, 28]);
+        let (long, rest, keep, fine) = all(Rules::new(&PeriodOptions::default(), true));
+        assert_eq!((long, keep, fine), plain);
+        assert_eq!(rest, [EXPLORE, STEP, SPREAD, RAISE, DECAY]);
+        let (long, rest, keep, fine) = all(Rules::new(&new, true));
+        assert_eq!((long, keep, fine), (short, 2, [0.04, 0.002]));
+        assert_eq!(rest, [0.9, 0.002, 0.5, 0.3, 0.9]);
+        let (long, _, keep, fine) = all(Rules::new(&new, false));
+        assert_eq!((long, keep, fine), plain);
+        let quick = PeriodOptions {
+            quick_ends: true,
+            quick_moves: true,
+            ..new
+        };
+        assert!(!Rules::new(&new, true).quick);
+        // This one acts on both, whatever `quick_ends` says.
+        for ends in [false, true] {
+            let moves = PeriodOptions {
+                quick_ends: ends,
+                quick_moves: true,
+                ..Default::default()
+            };
+            assert!(Rules::new(&moves, false).quick && Rules::new(&moves, true).quick);
+        }
+        let (long, rest, keep, fine) = all(Rules::new(&quick, false));
+        assert_eq!((long, keep, fine), (short, 3, FINE));
+        assert_eq!(rest, [EXPLORE, STEP, SPREAD, RAISE, DECAY]);
+    }
+
+    #[test]
+    fn only_strips_out_of_reach_of_the_squeeze_leave_it_no_time() {
+        // Sets of 400 mm. The ends add 15 to 95 mm to a strip.
+        assert!(
+            needs_press(6000., 800.),
+            "15 sets and their ends are too long"
+        );
+        assert!(needs_press(6050., 800.), "that much is left with 15 sets");
+        assert!(
+            !needs_press(6200., 800.),
+            "15 sets fit, and 16 are far too long"
+        );
+        assert!(needs_press(6390., 800.), "16 sets are a little too long");
+        // The other way round, for all lengths of the ends and of the last steps.
+        for k in 0..2000 {
+            let period = 500. + k as f64;
+            if needs_press(6000., period) {
+                continue;
+            }
+            for ends in [15., 40., 70., 95.] {
+                for less in [0., 0.001, 0.003, 0.005] {
+                    let long = |m: f64| 0.5 * period * (1. - less) * m + ends - 6000.;
+                    let over = (0..60).map(|m| long(f64::from(m)));
+                    assert!(!{ over }.any(|d| d > 0. && d < 30.), "{period}");
+                }
+            }
+        }
+        let rest = |sheet| {
+            let mut team = Team::new(Instant::now());
+            team.rest = Some(Rest {
+                seconds: 8.,
+                sheet,
+                given: OnceLock::new(),
+            });
+            team
+        };
+        let team = rest(6200.);
+        assert_eq!(team.member(0).more(800.), 8.);
+        // The first answer counts for all threads, whatever they found meanwhile.
+        assert_eq!(team.member(3).more(827.), 8.);
+        assert_eq!(rest(6000.).member(1).more(800.), 0.);
+        assert_eq!(Team::new(Instant::now()).member(0).more(800.), 0.);
+    }
+
+    /// The measure as the first study had it: every sample of both outlines, and all
+    /// pieces in their order. The quick one must give the same to the last digit.
+    mod plain {
+        use super::*;
+
+        fn distances(a: &Form, g: &Group, (s, c): (f32, f32), t: [f32; 2]) -> Block {
+            let f = &a.field;
+            let (s, c) = (s * f.inv, c * f.inv);
+            let (ox, oy) = ((t[0] - f.lo[0]) * f.inv, (t[1] - f.lo[1]) * f.inv);
+            std::array::from_fn(|k| {
+                let (u, v) = (c * g.x[k] - s * g.y[k] + ox, s * g.x[k] + c * g.y[k] + oy);
+                let (u, v) = (if u > 0. { u } else { 0. }, if v > 0. { v } else { 0. });
+                f.at(u.min(f.hi[0]), v.min(f.hi[1]))
+            })
+        }
+
+        fn clears(a: &Form, rim: &Rim, rot: (f32, f32), t: [f32; 2], gap: f32) -> bool {
+            let f = &a.field;
+            let (s, c) = (rot.0 * f.inv, rot.1 * f.inv);
+            let (ox, oy) = ((t[0] - f.lo[0]) * f.inv, (t[1] - f.lo[1]) * f.inv);
+            rim.groups.iter().all(|g| {
+                let [x, y] = g.center;
+                let (u, v) = (c * x - s * y + ox, s * x + c * y + oy);
+                if u < 0. || u > f.hi[0] || v < 0. || v > f.hi[1] {
+                    return true;
+                }
+                let d = f.near(u, v) - gap;
+                let open = d < g.reach + NODE_MM;
+                d >= -g.reach - NODE_MM
+                    && (!open || distances(a, g, rot, t).iter().all(|&d| d >= gap))
+            })
+        }
+
+        fn touch(a: &Form, p: &Pose, b: &Form, q: &Pose, gap: f64) -> f64 {
+            let (dx, dy) = (q.x - p.x, q.y - p.y);
+            let ((ps, pc), (qs, qc)) = (p.rot, q.rot);
+            let rot = ((pc * qs - ps * qc) as f32, (pc * qc + ps * qs) as f32);
+            let t = [(pc * dx + ps * dy) as f32, (pc * dy - ps * dx) as f32];
+            let gap = gap as f32;
+            let soft = SOFT * a.diameter.max(b.diameter);
+            let back = [(-qc * dx - qs * dy) as f32, (qs * dx - qc * dy) as f32];
+            if clears(a, &b.rim, rot, t, gap) && clears(b, &a.rim, (-rot.0, rot.1), back, gap) {
+                return 0.;
+            }
+            let sum = a.depth(b, rot, t, [0.5 * gap, soft], f32::INFINITY);
+            f64::from(std::f32::consts::PI * sum + soft * soft).sqrt()
+        }
+
+        fn repeats(
+            pack: &Pack,
+            i: usize,
+            (p, a): (&Pose, &Box4),
+            j: usize,
+            (q, b): (&Pose, &Box4),
+            own: bool,
+        ) -> f64 {
+            let gap = pack.gap + pack.extra[i * pack.kind.len() + j];
+            if b[2] >= a[3] + gap || b[3] <= a[2] - gap {
+                return 0.;
+            }
+            let meet = |q: &Pose| touch(pack.form(i), p, pack.form(j), q, gap);
+            if !pack.cell {
+                let apart = b[0] >= a[1] + gap || b[1] <= a[0] - gap;
+                return if apart { 0. } else { meet(q) };
+            }
+            let mut k = ((a[0] - gap - b[1]) / pack.length).ceil();
+            let mut sum = 0.;
+            while k <= (a[1] + gap - b[0]) / pack.length {
+                if !own || k != 0. {
+                    sum += meet(&moved(q, k * pack.length, 0.));
+                }
+                k += 1.;
+            }
+            sum
+        }
+
+        pub fn cost(pack: &Pack, i: usize, p: &Pose) -> f64 {
+            let n = pack.kind.len();
+            let a = pack.form(i).bounds(p);
+            let mut sum = pack.out_weight[i] * pack.outside(i, &a);
+            for j in 0..n {
+                let v = if j != i {
+                    let (q, b) = (&pack.pose[j], &pack.bounds[j]);
+                    let own = repeats(pack, i, (p, &a), j, (q, b), false);
+                    match pack.cell {
+                        true => {
+                            own + repeats(
+                                pack,
+                                i,
+                                (p, &a),
+                                j,
+                                (&pack.twin[j].0, &pack.twin[j].1),
+                                false,
+                            )
+                        }
+                        false => own,
+                    }
+                } else if pack.cell {
+                    let (twin, b) = (turned(p, pack.height), flipped(&a, pack.height));
+                    0.5 * repeats(pack, i, (p, &a), i, (p, &a), true)
+                        + repeats(pack, i, (p, &a), i, (&twin, &b), false)
+                } else {
+                    0.
+                };
+                if v > 0. {
+                    sum += v * pack.weight[i * n + j] * pack.scale[i * n + j];
+                }
+            }
+            sum
+        }
+    }
+
+    #[test]
+    fn the_quick_cost_has_every_digit_of_the_plain_one() {
+        for text in [MIXED, BRICKS] {
+            with(text, &PeriodOptions::default(), |search| {
+                let (mut stopped, mut walks) = (0, 0);
+                for seed in 0..60 {
+                    let mut rng = Rng::new(900 + seed);
+                    let cell = seed % 3 > 0;
+                    let set = random_set(search, seed);
+                    let n = set.len();
+                    // Short enough that long pieces meet their own repeats.
+                    let length = 180. + 700. * rng.unit();
+                    let mut pack = Pack::new(search, set, n, cell, length, seed);
+                    pack.rules.quick = seed % 2 == 0;
+                    pack.measure_all();
+                    for i in 0..n {
+                        for j in i..n {
+                            let weight = if rng.unit() < 0.1 {
+                                0.
+                            } else {
+                                1. + 9. * rng.unit()
+                            };
+                            let extra = if rng.unit() < 0.2 {
+                                0.3 * rng.unit()
+                            } else {
+                                0.
+                            };
+                            for k in [i * n + j, j * n + i] {
+                                pack.weight[k] = if i == j { weight.max(1.) } else { weight };
+                                pack.extra[k] = extra;
+                                pack.most_extra = pack.most_extra.max(extra);
+                            }
+                        }
+                    }
+                    for _ in 0..40 {
+                        let i = rng.below(n);
+                        let near = (rng.unit() < 0.5).then_some(pack.bounds[i]);
+                        let Some(mut p) = pack.sample(i, near) else {
+                            continue;
+                        };
+                        let want = plain::cost(&pack, i, &p);
+                        assert_eq!(pack.cost(i, &p, f64::INFINITY).to_bits(), want.to_bits());
+                        let limit = want * (0.2 + 1.6 * rng.unit());
+                        let got = pack.cost(i, &p, limit);
+                        if want >= limit {
+                            assert!(got >= limit, "{got} {limit} {want}");
+                            stopped += 1;
+                        } else {
+                            assert_eq!(got.to_bits(), want.to_bits());
+                        }
+                        // What a descent remembers from step to step changes nothing.
+                        let beat = if rng.unit() < 0.5 {
+                            f64::INFINITY
+                        } else {
+                            want * rng.unit()
+                        };
+                        let v = pack.descend(i, &mut p, want, [30., 0.3], [0.1, 0.002], beat);
+                        assert_eq!(v.to_bits(), plain::cost(&pack, i, &p).to_bits());
+                        assert!(v <= want);
+                        walks += usize::from(v < want && v > 0.);
+                    }
+                }
+                assert!(stopped > 300 && walks > 300, "{stopped} {walks}");
+            });
         }
     }
 
@@ -2784,7 +4009,12 @@ mod tests {
             second_cell: true,
             ..off.clone()
         };
-        for (opts, keys) in [(&off, false), (&on, true)] {
+        let quick = PeriodOptions {
+            quick_moves: true,
+            quick_polish: true,
+            ..off.clone()
+        };
+        for (opts, keys) in [(&off, false), (&on, true), (&quick, false)] {
             assert!(opts.valid());
             with(MIXED, opts, |search| {
                 let cancel = AtomicBool::new(false);

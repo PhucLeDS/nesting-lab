@@ -141,6 +141,8 @@ struct Body {
     max_arm: f64,
     inv_mass: f64,
     inv_inertia: f64,
+    /// Counts the changes of the pose.
+    moves: u64,
 }
 
 impl Body {
@@ -178,6 +180,7 @@ impl Body {
             } else {
                 0.
             },
+            moves: 0,
         }
     }
 
@@ -205,6 +208,7 @@ impl Body {
     }
 
     fn apply(&mut self, n: Point, angular: f64, lambda: f64) {
+        self.moves += 1;
         self.pose.c = add(self.pose.c, scale(n, lambda * self.inv_mass));
         if angular != 0. {
             self.pose.theta += lambda * angular;
@@ -289,10 +293,24 @@ impl Snapshot {
     }
 }
 
+/// The features of one pair of bodies, one after the other.
+struct Pair {
+    a: usize,
+    b: usize,
+    features: std::ops::Range<usize>,
+    /// The moves of both bodies when no feature was too close.
+    clear: [u64; 2],
+}
+
+const NEVER: u64 = u64::MAX;
+
 #[derive(Default)]
 struct Candidates {
     built_at: Vec<Pose>,
     features: Vec<Feature>,
+    pairs: Vec<Pair>,
+    /// The moves of a body when it kept away from all walls, and the wall then.
+    inside: Vec<(u64, f64)>,
 }
 
 impl Candidates {
@@ -308,11 +326,23 @@ impl Candidates {
         self.features.clear();
         self.built_at.clear();
         self.built_at.extend(bodies.iter().map(|b| b.pose));
+        self.pairs.clear();
         nearby(bodies, limit, |a, b| {
+            let first = self.features.len();
             a.collect(b, limit, &mut self.features);
             b.collect(a, limit, &mut self.features);
+            if self.features.len() > first {
+                self.pairs.push(Pair {
+                    a: a.index,
+                    b: b.index,
+                    features: first..self.features.len(),
+                    clear: [NEVER; 2],
+                });
+            }
             true
         });
+        self.inside.clear();
+        self.inside.resize(bodies.len(), (NEVER, 0.));
     }
 }
 
@@ -345,41 +375,54 @@ fn separated(bodies: &[Body]) -> bool {
 }
 
 // A zero relaxation factor measures the final residual without moving anything.
-// Later corrections in a Gauss-Seidel pass can reopen an earlier constraint.
+// Later corrections in a Gauss-Seidel pass can reopen an earlier constraint. A pair
+// that was clear stays so until one of its bodies moves, and is passed over.
 fn sweep(
     bodies: &mut [Body],
-    features: &[Feature],
+    list: &mut Candidates,
     gap: f64,
     [wall, width]: Point,
     border: f64,
     relax: f64,
 ) -> f64 {
     let mut worst = 0.0_f64;
-    for &Feature { a, b, vertex, edge } in features {
-        let p = bodies[a].world(vertex);
-        let q = closest(
-            p,
-            bodies[b].world(edge),
-            bodies[b].world((edge + 1) % bodies[b].local.len()),
-        );
-        let delta = sub(p, q);
-        let dist = dot(delta, delta).sqrt();
-        let shortfall = gap - (dist - bodies[a].radius - bodies[b].radius);
-        if shortfall <= 0. {
+    for pair in &mut list.pairs {
+        let now = [bodies[pair.a].moves, bodies[pair.b].moves];
+        if pair.clear == now {
             continue;
         }
-        worst = worst.max(shortfall);
-        if dist < 1e-12 || relax == 0. {
-            continue;
+        let mut clear = true;
+        for &Feature { a, b, vertex, edge } in &list.features[pair.features.clone()] {
+            let p = bodies[a].world(vertex);
+            let q = closest(
+                p,
+                bodies[b].world(edge),
+                bodies[b].world((edge + 1) % bodies[b].local.len()),
+            );
+            let delta = sub(p, q);
+            let dist = dot(delta, delta).sqrt();
+            let shortfall = gap - (dist - bodies[a].radius - bodies[b].radius);
+            if shortfall <= 0. {
+                continue;
+            }
+            clear = false;
+            worst = worst.max(shortfall);
+            if dist < 1e-12 || relax == 0. {
+                continue;
+            }
+            let n = scale(delta, 1. / dist);
+            let (wa, spin_a) = bodies[a].weight(p, n);
+            let (wb, spin_b) = bodies[b].weight(q, n);
+            let lambda = relax * shortfall / (wa + wb);
+            bodies[a].apply(n, spin_a, lambda);
+            bodies[b].apply(n, spin_b, -lambda);
         }
-        let n = scale(delta, 1. / dist);
-        let (wa, spin_a) = bodies[a].weight(p, n);
-        let (wb, spin_b) = bodies[b].weight(q, n);
-        let lambda = relax * shortfall / (wa + wb);
-        bodies[a].apply(n, spin_a, lambda);
-        bodies[b].apply(n, spin_b, -lambda);
+        pair.clear = if clear { now } else { [NEVER; 2] };
     }
-    for body in bodies.iter_mut() {
+    for (body, inside) in bodies.iter_mut().zip(&mut list.inside) {
+        if *inside == (body.moves, wall) {
+            continue;
+        }
         let inset = border + body.radius;
         let walls = [
             ([1., 0.], inset),
@@ -387,6 +430,8 @@ fn sweep(
             ([0., -1.], inset - width),
             ([-1., 0.], inset - wall),
         ];
+        let before = (body.moves, wall);
+        let mut clear = true;
         for i in 0..body.local.len() {
             let mut p = body.world(i);
             for (n, limit) in walls {
@@ -394,6 +439,7 @@ fn sweep(
                 if shortfall <= 0. {
                     continue;
                 }
+                clear = false;
                 worst = worst.max(shortfall);
                 if relax != 0. {
                     let (w, spin) = body.weight(p, n);
@@ -402,6 +448,7 @@ fn sweep(
                 }
             }
         }
+        *inside = if clear { before } else { (NEVER, 0.) };
     }
     worst
 }
@@ -427,10 +474,10 @@ impl Projector<'_> {
 
     fn relax(&mut self, bodies: &mut [Body], wall: f64, checkpoint: &[Pose]) -> bool {
         let (opts, gap, width) = (self.opts, self.gap, self.width);
-        let project = |bodies: &mut [Body], features: &[Feature], factor| {
+        let project = |bodies: &mut [Body], list: &mut Candidates, factor| {
             sweep(
                 bodies,
-                features,
+                list,
                 gap,
                 [wall, width],
                 opts.border,
@@ -448,7 +495,7 @@ impl Projector<'_> {
             }
             self.refresh(bodies);
             self.sweeps += 1;
-            let worst = project(bodies, &self.list.features, opts.relax);
+            let worst = project(bodies, &mut self.list, opts.relax);
             if !bodies
                 .iter()
                 .all(|b| b.pose.theta.is_finite() && b.pose.c.into_iter().all(f64::is_finite))
@@ -459,7 +506,7 @@ impl Projector<'_> {
                 continue;
             }
             self.refresh(bodies);
-            if project(bodies, &self.list.features, 0.) <= opts.tol {
+            if project(bodies, &mut self.list, 0.) <= opts.tol {
                 // Unsigned features cannot detect containment or crossing edges.
                 // A prior certified gap rules both out for small displacements.
                 let small = !checkpoint.is_empty()
@@ -558,6 +605,7 @@ fn drive(
             }
             for b in &mut bodies {
                 b.pose.c[0] *= next / wall;
+                b.moves += 1;
             }
             if projector.relax(&mut bodies, next, &checkpoint) {
                 save(&bodies, &mut checkpoint, &mut result.solution);
@@ -572,6 +620,7 @@ fn drive(
                 step /= 2.;
                 for (b, &saved) in bodies.iter_mut().zip(&checkpoint) {
                     b.pose = saved;
+                    b.moves += 1;
                 }
             }
         }

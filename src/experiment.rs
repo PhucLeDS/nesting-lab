@@ -820,6 +820,7 @@ impl Run<'_, '_> {
         }
         opts.cell_s *= share;
         opts.cap_s *= share;
+        opts.press_more_s *= share;
         let inst = self.search.inst.clone();
         let shapes = match &self.shapes {
             Some(shapes) => shapes.clone(),
@@ -1047,9 +1048,10 @@ impl Run<'_, '_> {
         let end = end.min(begin + Duration::from_secs_f64(secs));
         strip.squeezed.store(true, Ordering::Relaxed);
         let sol = strip.sol.clone();
+        let bold = self.cfg.period.as_ref().is_some_and(|p| p.bold_press);
         let ok = self
             .search
-            .squeeze_strip(self.best, strip.m, strip.axis, sol, end, 0);
+            .squeeze_strip(self.best, strip.m, strip.axis, sol, end, 0, bold);
         self.stats.attempts.push(AttemptStat {
             m: strip.m,
             kind: Finish::Squeeze,
@@ -1577,23 +1579,82 @@ mod tests {
             r#"{"L":2000,"W":400,"pieces":[{"id":"a","quantity":2,"vertices":[[0,0],[190,0],[0,250]]}]}"#,
         )
         .unwrap();
-        let mut cfg = config("HE");
-        cfg.source = Source::Period;
-        cfg.period = Some(PeriodOptions {
+        let plain = PeriodOptions {
             threads: 2,
             cell_s: 5.,
             run_s: 5.,
             cap_s: 1.,
             keep_s: 3.,
             ..Default::default()
+        };
+        let all = PeriodOptions {
+            patience: 35,
+            strikes: 1,
+            quit_behind: true,
+            samples: 0.35,
+            use_rest: true,
+            press_more_s: 0.5,
+            bold_press: true,
+            share_from: 0.3,
+            explore: 0.9,
+            step: 0.002,
+            spread: 0.5,
+            raise: 0.3,
+            decay: 0.9,
+            keep: 2,
+            coarse: 2.,
+            reach_mm: 500.,
+            quick_ends: true,
+            quick_moves: true,
+            quick_polish: true,
+            ..plain.clone()
+        };
+        thread::scope(|s| {
+            for period in [plain, all] {
+                let inst = &inst;
+                s.spawn(move || {
+                    let mut cfg = config("HE");
+                    cfg.source = Source::Period;
+                    cfg.period = Some(period);
+                    (cfg.deadline_s, cfg.stop_s, cfg.repair_until_s) = (14.5, 13., 13.);
+                    cfg.check().unwrap();
+                    let start = Instant::now();
+                    let (sol, stats) = solve(inst, &cfg, start).unwrap();
+                    assert!(start.elapsed() < Duration::from_secs_f64(14.5));
+                    assert_eq!(checked(inst, sol).unwrap().0, stats.n);
+                    let cell = &stats.period[0];
+                    assert!(cell.n > 0 && stats.n >= cell.n && stats.n >= stats.n_shelf);
+                    assert!(cell.density > 0.5 && cell.density < 1.);
+                });
+            }
         });
-        (cfg.deadline_s, cfg.stop_s, cfg.repair_until_s) = (14.5, 13., 13.);
-        cfg.check().unwrap();
-        let (sol, stats) = solve(&inst, &cfg, Instant::now()).unwrap();
+    }
+
+    /// A second cell has less time than planned, down to the last seconds.
+    #[test]
+    fn a_short_run_scales_all_steps_of_a_cell() {
+        let inst = parse_instance(
+            r#"{"L":2000,"W":400,"pieces":[{"id":"a","quantity":2,"vertices":[[0,0],[190,0],[0,250]]}]}"#,
+        )
+        .unwrap();
+        let mut cfg = config("HE");
+        cfg.source = Source::Period;
+        cfg.period = Some(PeriodOptions {
+            threads: 2,
+            cell_s: 82.,
+            run_s: 82.,
+            cap_s: 18.,
+            keep_s: 6.,
+            use_rest: true,
+            press_more_s: 14.,
+            ..Default::default()
+        });
+        (cfg.deadline_s, cfg.stop_s, cfg.repair_until_s) = (9.5, 8., 8.);
+        let start = Instant::now();
+        let (sol, stats) = solve(&inst, &cfg, start).unwrap();
+        assert!(start.elapsed() < Duration::from_secs_f64(9.5));
         assert_eq!(checked(&inst, sol).unwrap().0, stats.n);
-        let cell = &stats.period[0];
-        assert!(cell.n > 0 && stats.n >= cell.n && stats.n >= stats.n_shelf);
-        assert!(cell.density > 0.5 && cell.density < 1.);
+        assert!(!stats.period.is_empty(), "no panic on the way");
     }
 
     /// The combined codes get the tiles of HT or HE and all else from their base.
@@ -1680,23 +1741,26 @@ mod tests {
             deadline: 10.,
             ..Default::default()
         };
-        let (m, start) = (strip.m, Instant::now());
-        let best = BestStore::new(start, 3, Solution::default());
-        assert!(!offer_strip(&inst, &best, &strip));
-        run_with(
-            &inst,
-            &opts,
-            start,
-            solve_strip,
-            After::Shelf,
-            |search, _| {
-                let sol = strip.sol.clone();
-                assert!(search.squeeze_strip(&best, m, Axis::Y, sol, search.stop, 0));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(best.n(), m);
+        let m = strip.m;
+        for bold in [false, true] {
+            let start = Instant::now();
+            let best = BestStore::new(start, 3, Solution::default());
+            assert!(!offer_strip(&inst, &best, &strip));
+            run_with(
+                &inst,
+                &opts,
+                start,
+                solve_strip,
+                After::Shelf,
+                |search, _| {
+                    let sol = strip.sol.clone();
+                    assert!(search.squeeze_strip(&best, m, Axis::Y, sol, search.stop, 0, bold));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(best.n(), m, "{bold}");
+        }
 
         let inst = Arc::new(inst);
         let strip = Arc::new(strip);
@@ -1738,7 +1802,7 @@ mod tests {
             |search, _| {
                 let best = BestStore::new(Instant::now(), 3, Solution::default());
                 let end = search.stop;
-                assert!(!search.squeeze_strip(&best, m, Axis::X, bad.sol.clone(), end, 0));
+                assert!(!search.squeeze_strip(&best, m, Axis::X, bad.sol.clone(), end, 0, false));
                 assert_eq!(best.n(), 3);
                 Ok(())
             },

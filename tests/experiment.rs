@@ -28,6 +28,7 @@ const PLAN_DELA4: &str = include_str!("../bench/plan_dela4_4cpu.json");
 const PLAN_LOC5A: &str = include_str!("../bench/plan_loc5a_4cpu.json");
 const PLAN_LOC5B: &str = include_str!("../bench/plan_loc5b_4cpu.json");
 const PLAN_LOC6: &str = include_str!("../bench/plan_loc6_4cpu.json");
+const PLAN_LOC7: &str = include_str!("../bench/plan_loc7_4cpu.json");
 /// HR, HE, PE and KT as commit 0e8fe3f read them, before the fourth study.
 const CONFIGS_DOT3: &str = include_str!("configs_dot3.txt");
 const SPARROW_EXIT: i32 = 70;
@@ -324,6 +325,10 @@ fn later_studies_change_no_old_code() {
         ", cut_both: false, cut_sparse: 0.0, rebuild: 0.0, big_first: 0.0",
         ", second_cell: false, from_tile: false",
         ", patience: 100, strikes: 2, quit_behind: false, samples: 1.0",
+        ", use_rest: false, press_more_s: 0.0, bold_press: false",
+        ", explore: 0.8, step: 0.001, spread: 0.25, raise: 0.8, decay: 0.95",
+        ", keep: 3, coarse: 1.0, reach_mm: 350.0, quick_ends: false",
+        ", quick_moves: false, quick_polish: false",
     ];
     let text = |plan: &str, code: &str| {
         let text = format!("{:?}", parse(&code_of(plan, code)).unwrap());
@@ -339,6 +344,10 @@ fn later_studies_change_no_old_code() {
     assert_eq!(text(PLAN_DELA4, "PE"), before[2]);
     assert_eq!(text(PLAN_LOC5A, "KT"), before[3]);
     assert_eq!(text(PLAN_LOC5A, "GT"), before[4]);
+    let seed = |seed: &str| before[3].replace("seed: 42", seed);
+    assert_eq!(text(PLAN_LOC6, "KT"), seed("seed: 20042"));
+    let kf = text(PLAN_LOC7, "KF").replace("code: \"KF\"", "code: \"KT\"");
+    assert_eq!(kf, seed("seed: 50042"));
 }
 
 #[test]
@@ -490,6 +499,106 @@ fn codes_of_the_sixth_study_differ_only_in_their_keys_and_seeds() {
     assert_eq!(common["seed"], json!(20042));
     common["seed"] = json!(42);
     assert_eq!(common, five["common_config"]);
+}
+
+#[test]
+fn codes_of_the_seventh_study_differ_only_in_their_keys_and_seeds() {
+    let [six, seven] = [PLAN_LOC6, PLAN_LOC7].map(|p| serde_json::from_str::<Value>(p).unwrap());
+    let kt = six["codes"][0].clone();
+    let codes = seven["codes"].as_array().unwrap();
+    assert_eq!((codes.len(), &six["files"]), (68, &seven["files"]));
+    let mut common = seven["common_config"].clone();
+    assert_eq!(common["seed"], json!(50042));
+    common["seed"] = json!(20042);
+    assert_eq!(common, six["common_config"]);
+
+    // KT with the old program, KF with the new one, and 32 codes on the new base.
+    assert_eq!(
+        (&codes[0]["id"], &codes[0]["exe"]),
+        (&json!("KT"), &json!("old"))
+    );
+    assert_eq!(
+        (&codes[1]["id"], &codes[1]["exe"]),
+        (&json!("KF"), &json!("new"))
+    );
+    assert_eq!(
+        [&codes[0]["config"], &codes[1]["config"]],
+        [&kt["config"]; 2]
+    );
+    // The new base is KT with the key that the sixth study kept.
+    let mut base = kt["config"]["period"].clone();
+    base["big_first"] = json!(0.25);
+    let mut seen = [0; 16];
+    for (i, code) in codes[2..34].iter().enumerate() {
+        let id = format!("L{i:02}");
+        assert_eq!((&code["id"], &code["exe"]), (&json!(id), &json!("new")));
+        let keys = code["keys"].as_str().unwrap();
+        let mut want = kt["config"].clone();
+        let (mut stop, mut cap) = (108.5, 18.);
+        want["period"] = base.clone();
+        let period = &mut want["period"];
+        for key in keys.chars() {
+            seen[key as usize - 'A' as usize] += 1;
+            let (name, value) = match key {
+                'A' => ("quick_moves", json!(true)),
+                'B' => {
+                    period["bold_press"] = json!(true);
+                    ("press_more_s", json!(5.))
+                }
+                'C' => {
+                    stop = 114.;
+                    ("use_rest", json!(true))
+                }
+                'D' => ("share_from", json!(0.3)),
+                'E' => ("explore", json!(0.7)),
+                'F' => ("second_cell", json!(true)),
+                'G' => {
+                    cap = 13.;
+                    continue;
+                }
+                'H' => ("step", json!(0.0005)),
+                'I' => ("spread", json!(0.5)),
+                'J' => ("raise", json!(0.3)),
+                'K' => ("decay", json!(0.9)),
+                'L' => ("big_first", json!(0.4)),
+                'M' => ("quick_polish", json!(true)),
+                'N' => ("coarse", json!(2.)),
+                'O' => ("reach_mm", json!(500.)),
+                _ => ("keep", json!(2)),
+            };
+            period[name] = value;
+        }
+        // What starts the program, the ends and the squeeze have in common.
+        let cell = stop - cap - 6. - 2.5;
+        period["cell_s"] = json!(cell);
+        period["run_s"] = json!(cell);
+        period["cap_s"] = json!(cap);
+        period["keep_s"] = json!(6.);
+        if keys.contains('C') {
+            want["stop_s"] = json!(stop);
+            want["deadline_s"] = json!(115.5);
+        }
+        assert_eq!(code["config"], want, "{id}");
+    }
+    assert_eq!(seen, [16; 16]);
+
+    for (code, again) in codes[..34].iter().zip(&codes[34..]) {
+        let mut want = code.clone();
+        want["id"] = json!(format!("{}s2", code["id"].as_str().unwrap()));
+        want["config"]["seed"] = json!(60042);
+        want.as_object_mut().unwrap().remove("role");
+        assert_eq!(*again, want);
+        for code in [code, again] {
+            let mut cfg = seven["common_config"].clone();
+            for (k, v) in code["config"].as_object().unwrap() {
+                cfg[k] = v.clone();
+            }
+            cfg["code"] = code["id"].clone();
+            let cfg = parse(&cfg).unwrap();
+            // The lab stops a run after 120 s.
+            assert!(cfg.deadline_s <= 115.5);
+        }
+    }
 }
 
 /// GV searches its cell from a tile of the plain solver, GT from random places.

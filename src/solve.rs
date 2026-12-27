@@ -1024,6 +1024,15 @@ const VARIANTS: [SqueezeVariant; 6] = [
     SqueezeVariant(1.9, 0.3, 3000, 0.5, 0.02),
 ];
 
+/// Long steps first. They are halved wherever one fails, so these lanes jam at about
+/// the same length and get there in half the time.
+const BOLD: [SqueezeVariant; 4] = [
+    SqueezeVariant(1.9, 1., 3000, 1., 0.02),
+    SqueezeVariant(1.95, 1., 3000, 2., 0.02),
+    SqueezeVariant(1.9, 1., 3000, 4., 0.02),
+    SqueezeVariant(1.9, 1., 3000, 0.5, 0.02),
+];
+
 pub(crate) type Engine = fn(&Instance, &StripJob) -> Result<StripResult, String>;
 
 pub(crate) struct Search<'a> {
@@ -1673,7 +1682,7 @@ impl Search<'_> {
             if self.stopped() || Instant::now() >= end {
                 break;
             }
-            if !self.squeeze_strip(best, target, Axis::X, warm, end, round) {
+            if !self.squeeze_strip(best, target, Axis::X, warm, end, round, false) {
                 break;
             }
         }
@@ -1682,6 +1691,7 @@ impl Search<'_> {
 
     /// Press one strip of `target` sets onto the sheet before `end`. The strip
     /// must start at x = 0 on the sheet of its axis and be free of overlap.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn squeeze_strip(
         &self,
         best: &BestStore,
@@ -1690,9 +1700,11 @@ impl Search<'_> {
         warm: Solution,
         end: Instant,
         round: usize,
+        bold: bool,
     ) -> bool {
         let debug = std::env::var_os("HPFN_DEBUG").is_some();
-        let lanes = self.opts.threads.saturating_sub(1).clamp(1, VARIANTS.len());
+        let variants = if bold { &BOLD[..] } else { &VARIANTS };
+        let lanes = self.opts.threads.saturating_sub(1).clamp(1, variants.len());
         let end = end.min(self.stop);
         let sheet = axis.sheet(&self.inst);
         let len = extent(&sheet, &warm).1;
@@ -1726,7 +1738,7 @@ impl Search<'_> {
 
         let warm = Arc::new(warm);
         let (tx, rx) = mpsc::channel();
-        for (i, variant) in VARIANTS.iter().take(lanes).enumerate() {
+        for (i, variant) in variants.iter().take(lanes).enumerate() {
             let inst = sheet.clone();
             let warm = warm.clone();
             let cancel = cancel.clone();

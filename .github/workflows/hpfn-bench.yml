@@ -8,6 +8,7 @@ on:
         description: Smoke test first, then the full study
         type: choice
         options:
+          - plan_loc7_4cpu
           - plan_loc6_4cpu
           - plan_loc5a_4cpu
           - plan_loc5b_4cpu
@@ -40,11 +41,13 @@ defaults:
 env:
   PLAN: bench/${{ inputs.plan }}.json
   CODES: ${{ inputs.codes }}
+  # The program of the study before, for codes with "exe": "old". It is built by the build.sh of its time.
+  OLD_COMMIT: 98ebbbee9a79bca473bab92d141d0e3d1a2d75ad
 
 jobs:
   prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     outputs:
       files: ${{ steps.list.outputs.files }}
       ref_sha: ${{ steps.build.outputs.ref_sha }}
@@ -58,7 +61,7 @@ jobs:
         env:
           HPFN_KEY: ${{ secrets.HPFN_KEY }}
         run: bash bench/crypt.sh open bench/data.enc "$RUNNER_TEMP/data"
-      # hpfn_new is built with a profile of codes KT and GT, hpfn_plain from the same source without one.
+      # hpfn_new is built with a profile, hpfn_plain from the same source without one.
       - name: Build the binaries
         id: build
         env:
@@ -69,6 +72,10 @@ jobs:
           bash bench/build.sh ../ref bins/hpfn_orig
           bash bench/build.sh . bins/hpfn_plain
           bash bench/build.sh . bins/hpfn_new "$RUNNER_TEMP/data"
+          if python3 -c 'import json, os; exit(all(c["exe"] != "old" for c in json.load(open(os.environ["PLAN"], encoding="utf-8"))["codes"]))'; then
+            git worktree add ../old "$OLD_COMMIT"
+            bash ../old/bench/build.sh ../old bins/hpfn_old "$RUNNER_TEMP/data"
+          fi
           rm -rf "$RUNNER_TEMP/data"
           ! cmp -s bins/hpfn_plain bins/hpfn_new || { echo "the profile changed nothing"; exit 1; }
       - id: list
@@ -89,7 +96,7 @@ jobs:
   bench:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
