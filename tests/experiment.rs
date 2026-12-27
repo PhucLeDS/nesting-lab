@@ -329,6 +329,7 @@ fn later_studies_change_no_old_code() {
         ", explore: 0.8, step: 0.001, spread: 0.25, raise: 0.8, decay: 0.95",
         ", keep: 3, coarse: 1.0, reach_mm: 350.0, quick_ends: false",
         ", quick_moves: false, quick_polish: false",
+        ", tile_s: 0.0, size_cuts: 0, dense: 0.86",
     ];
     let text = |plan: &str, code: &str| {
         let text = format!("{:?}", parse(&code_of(plan, code)).unwrap());
@@ -540,7 +541,7 @@ fn codes_of_the_seventh_study_differ_only_in_their_keys_and_seeds() {
         for key in keys.chars() {
             seen[key as usize - 'A' as usize] += 1;
             let (name, value) = match key {
-                'A' => ("quick_moves", json!(true)),
+                'A' => ("tile_s", json!(4.)),
                 'B' => {
                     period["bold_press"] = json!(true);
                     ("press_more_s", json!(5.))
@@ -560,11 +561,14 @@ fn codes_of_the_seventh_study_differ_only_in_their_keys_and_seeds() {
                 'I' => ("spread", json!(0.5)),
                 'J' => ("raise", json!(0.3)),
                 'K' => ("decay", json!(0.9)),
-                'L' => ("big_first", json!(0.4)),
+                'L' => ("size_cuts", json!(5)),
                 'M' => ("quick_polish", json!(true)),
-                'N' => ("coarse", json!(2.)),
+                'N' => ("dense", json!(0.9)),
                 'O' => ("reach_mm", json!(500.)),
-                _ => ("keep", json!(2)),
+                _ => {
+                    period["patience"] = json!(200);
+                    ("samples", json!(1.5))
+                }
             };
             period[name] = value;
         }

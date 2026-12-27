@@ -32,7 +32,7 @@ START_S, KEEP_S, CAP_S, CAP_LESS_S = 2.5, 6.0, 18.0, 13.0
 
 # Letter: (what it is, which part of the list it belongs to, keys of "period"). C and G also move times, see `times`.
 THINGS = {
-    "A": ("dò nhanh: nhận ngay bước tốt, bỏ sớm lần dò thua xa", "6", dict(quick_moves=True)),
+    "A": ("tìm viên 4 giây, nửa số luồng bắt đầu từ viên", "mới", dict(tile_s=4.0)),
     "B": ("thêm 5 giây cho nén, nén bước dài", "4", dict(press_more_s=5.0, bold_press=True)),
     "C": ("dừng ở giây 114 thay vì 108,5, dùng hết giờ dư", "3, 5", dict(use_rest=True)),
     "D": ("chia sẻ khối tốt nhất từ 30% thay vì 40%", "7", dict(share_from=0.3)),
@@ -43,11 +43,11 @@ THINGS = {
     "I": ("quay lại các thế xa hơn (0,5 thay vì 0,25)", "9", dict(spread=0.5)),
     "J": ("tăng phạt nhẹ hơn (tối đa 1,5 thay vì 2 lần)", "9", dict(raise_=0.3)),
     "K": ("giảm phạt nhanh hơn (0,9 thay vì 0,95)", "9", dict(decay=0.9)),
-    "L": ("mảnh lớn trước trong 40% giờ thay vì 25%", "9", dict(big_first=0.4)),
+    "L": ("mảnh lớn trước, giảm dần theo 5 mốc cỡ", "mới", dict(size_cuts=5)),
     "M": ("ép tinh nhanh: bỏ sớm bước không được, bước tự chỉnh", "9", dict(quick_polish=True)),
-    "N": ("dừng dò sớm hơn 2 lần", "9", dict(coarse=2.0)),
+    "N": ("ép mảnh lớn tới 90% thay vì 86%", "mới", dict(dense=0.9)),
     "O": ("xếp lại 500 mm ở mỗi đầu thay vì 350", "11", dict(reach_mm=500.0)),
-    "P": ("2 điểm bắt đầu dò thay vì 3", "9", dict(keep=2)),
+    "P": ("kỹ hơn: 200 vòng, 1,5 lần số vị trí thử", "mới", dict(patience=200, samples=1.5)),
 }
 
 
