@@ -362,6 +362,10 @@ def child_env(debug=False):
 
 # ---------------------------------------------------------------- plan and init
 
+# Every program a code can run. "goc" and "do" are the team's engine: untouched, and with clocks and counters.
+EXES = ("ref", "new", "plain", "old", "goc", "do")
+
+
 def load_plan(path):
     plan = read_json(path)
     need(plan.get("schema") == 50, "plan schema must be 50")
@@ -369,7 +373,7 @@ def load_plan(path):
     need(len(ids) == len(set(ids)) and all(i.isalnum() for i in ids), "code ids must be unique and alphanumeric")
     need(plan["baseline"] in ids and plan["repeat"] in ids, "baseline or repeat code missing")
     for c in plan["codes"]:
-        need(c["exe"] in ("ref", "new", "plain", "old"), f"{c['id']}: exe must be ref, new, plain or old")
+        need(c["exe"] in EXES, f"{c['id']}: exe must be one of {', '.join(EXES)}")
         need(("args" in c) != ("config" in c), f"{c['id']}: give args or config, not both")
     files = [f["id"] for f in plan["files"]]
     need(files == sorted(set(files)), "file list must be sorted and unique")
@@ -406,7 +410,8 @@ def cmd_init(a):
         inputs[row["id"]] = dict(path=str(p.resolve()), sha256=inst["sha"], set_area_mm2=inst["area"])
     need(not missing, "missing inputs: " + ", ".join(missing))
     exes = {}
-    for name, path in (("ref", a.ref), ("new", a.new), ("plain", a.plain), ("old", a.old)):
+    for name in EXES:
+        path = getattr(a, name, None)
         if path is None:
             need(all(c["exe"] != name for c in plan["codes"]), f"the plan needs the {name} executable")
             continue
@@ -971,10 +976,13 @@ def main():
     s.add_argument("output")
     s.set_defaults(go=cmd_check)
     s = sub.add_parser("init")
-    for x in ("--run", "--plan", "--train", "--ref", "--new"):
+    for x in ("--run", "--plan", "--train", "--ref"):
         s.add_argument(x, required=True)
+    s.add_argument("--new", help="the program of this repository, for codes with that exe")
     s.add_argument("--plain", help="the new program built without a profile, for codes with that exe")
     s.add_argument("--old", help="the program of the study before, for codes with that exe")
+    s.add_argument("--goc", help="the team's engine, untouched, for codes with that exe")
+    s.add_argument("--do", help="the team's engine with clocks and counters, for codes with that exe")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--preflight")
     g.add_argument("--cpu-list")

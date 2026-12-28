@@ -8,6 +8,7 @@ on:
         description: Smoke test first, then the full study
         type: choice
         options:
+          - plan_engine_doi_4cpu
           - plan_loc7_4cpu
           - plan_loc6_4cpu
           - plan_loc5a_4cpu
@@ -24,7 +25,7 @@ on:
           - plan_final100_4cpu
           - plan_smoke_4cpu
           - plan_v5_4cpu
-        default: plan_full1000_smoke_4cpu
+        default: plan_engine_doi_4cpu
       ref_commit:
         description: Tag or commit of the untouched HPFN source
         required: true
@@ -64,6 +65,7 @@ jobs:
       # hpfn_new is built with a profile, hpfn_plain from the same source without one.
       - name: Build the binaries
         id: build
+        if: inputs.plan != 'plan_engine_doi_4cpu'
         env:
           REF: ${{ inputs.ref_commit }}
         run: |
@@ -78,6 +80,16 @@ jobs:
           fi
           rm -rf "$RUNNER_TEMP/data"
           ! cmp -s bins/hpfn_plain bins/hpfn_new || { echo "the profile changed nothing"; exit 1; }
+      # The team's engine, untouched and with clocks and counters. The original HPFN only checks the layouts.
+      - name: Build the engine of the team
+        if: inputs.plan == 'plan_engine_doi_4cpu'
+        env:
+          REF: ${{ inputs.ref_commit }}
+        run: |
+          git worktree add ../ref "$REF"
+          bash bench/build.sh ../ref bins/hpfn_orig
+          bash bench/engine_doi/dung.sh engines/doi "$RUNNER_TEMP/data" bins
+          rm -rf "$RUNNER_TEMP/data"
       - id: list
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
@@ -168,6 +180,11 @@ jobs:
           [ "$CODES" = all ] || args+=(--codes "$CODES")
           python3 bench/hpfn_lab.py report "${args[@]}" --out report
           cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Where the engine of the team spends its time and loses cloth
+        if: inputs.plan == 'plan_engine_doi_4cpu'
+        run: |
+          python3 bench/engine_doi/phan_tich.py report/logs.tar.gz report
+          cat report/PHAN_TICH.md >> "$GITHUB_STEP_SUMMARY"
       - name: Report by docs/luat_doc_1000_file.md
         if: contains(inputs.plan, 'full1000')
         env:
