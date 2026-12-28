@@ -1,0 +1,973 @@
+diff -ruN goc/Cargo.toml do/Cargo.toml
+--- goc/Cargo.toml
++++ do/Cargo.toml
+@@ -28,6 +28,7 @@
+ # Sparrow's nightly SIMD overlap proxy; pair with RUSTFLAGS="-C target-cpu=x86-64-v3".
+ simd = ["sparrow/simd"]
+ simd8 = ["sparrow/simd8"]
++measure = []
+ 
+ [dev-dependencies]
+ tower = { version = "0.5", features = ["util"] }
+diff -ruN goc/src/bin/hpfn.rs do/src/bin/hpfn.rs
+--- goc/src/bin/hpfn.rs
++++ do/src/bin/hpfn.rs
+@@ -159,6 +159,8 @@
+         input: PathBuf,
+         #[arg(short)]
+         output: PathBuf,
++#[cfg(feature = "measure")]
++        #[arg(long)] stats: Option<PathBuf>,
+         #[command(flatten)]
+         timing: Timing,
+         #[command(flatten)]
+@@ -954,10 +956,18 @@
+             input,
+             output,
+             options,
++#[cfg(feature = "measure")]
++            stats,
+             ..
+         } => {
++#[cfg(feature = "measure")]
++            hpfn::measure::mark("read");
+             let inst = read_instance(&input)?;
++#[cfg(feature = "measure")]
++            hpfn::measure::pieces(&inst);
+             let result = solve_from(&inst, &options, start)?;
++#[cfg(feature = "measure")]
++            hpfn::measure::mark("write");
+             write(&output, &emit(&inst, &result.solution))?;
+             if let Some(stop) = result.trace.last().filter(|e| e.phase.starts_with("stop_")) {
+                 let rounds = result
+@@ -976,6 +986,8 @@
+                 start.elapsed().as_millis(),
+                 result.best_ms
+             );
++#[cfg(feature = "measure")]
++            if let Some(path) = stats { hpfn::measure::mark("exit"); hpfn::measure::write(&path, serde_json::json!({"n": result.final_n, "shelf_n": result.shelf_n, "tile_n": result.b_n, "best_ms": result.best_ms, "trace": result.trace.iter().map(|e| (e.phase, e.n, e.ms)).collect::<Vec<_>>()}))?; }
+         }
+         Action::Bench {
+             dir,
+@@ -1070,6 +1082,8 @@
+ 
+ fn main() -> ExitCode {
+     let start = Instant::now();
++#[cfg(feature = "measure")]
++    hpfn::measure::begin(start);
+     let cli = Cli::resolve(&Cli::command().get_matches()).unwrap_or_else(|e| e.exit());
+     match run(cli.action, start) {
+         Ok(true) => ExitCode::SUCCESS,
+diff -ruN goc/src/lib.rs do/src/lib.rs
+--- goc/src/lib.rs
++++ do/src/lib.rs
+@@ -6,6 +6,8 @@
+ pub mod geom;
+ pub mod io;
+ pub mod lattice;
++#[cfg(feature = "measure")]
++pub mod measure;
+ pub mod nest;
+ mod outline;
+ pub mod pack;
+diff -ruN goc/src/measure.rs do/src/measure.rs
+--- goc/src/measure.rs
++++ do/src/measure.rs
+@@ -0,0 +1,350 @@
++//! Clocks and counters for one run of `hpfn solve --stats FILE`.
++//!
++//! Only built with `--features measure`. Nothing in the search reads a value from here, takes a
++//! random number for it or waits for it, so the search does the same work with and without it.
++//! Every hook in the engine is one line below a line `#[cfg(feature = "measure")]`. Without these
++//! pairs of lines the engine is the original one, byte for byte.
++use serde::Serialize;
++use serde_json::Value;
++use std::{
++    path::Path,
++    sync::{Mutex, MutexGuard, OnceLock},
++    time::Instant,
++};
++
++static ZERO: OnceLock<Instant> = OnceLock::new();
++static LOG: Mutex<Log> = Mutex::new(Log {
++    pieces: Vec::new(),
++    marks: Vec::new(),
++    tiles: Vec::new(),
++    period: Vec::new(),
++    jobs: Vec::new(),
++    ends: Vec::new(),
++    squeeze: Vec::new(),
++});
++
++#[derive(Serialize)]
++struct Log {
++    /// One row per type of piece: quantity, corners (0: circle), area, area of the hull,
++    /// longest and shortest width of the hull. No outline goes to the log.
++    pieces: Vec<(u32, usize, f64, f64, f64, f64)>,
++    /// Name, time in ms since the start of the program, CPU seconds of all threads so far.
++    marks: Vec<(&'static str, f64, Option<f64>)>,
++    tiles: Vec<Value>,
++    period: Vec<Value>,
++    jobs: Vec<Job>,
++    ends: Vec<Value>,
++    squeeze: Vec<Value>,
++}
++
++fn log() -> MutexGuard<'static, Log> {
++    LOG.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++pub fn begin(start: Instant) {
++    let _ = ZERO.set(start);
++}
++
++fn ms(t: Instant) -> f64 {
++    let zero = *ZERO.get_or_init(Instant::now);
++    (t.saturating_duration_since(zero).as_secs_f64() * 1e6).round() / 1e3
++}
++
++/// Milliseconds since the start of the program.
++pub fn now() -> f64 {
++    ms(Instant::now())
++}
++
++/// User and system time of the whole process. Linux counts it in steps of 10 ms.
++fn cpu_s() -> Option<f64> {
++    let text = std::fs::read_to_string("/proc/self/stat").ok()?;
++    let mut fields = text.rsplit_once(')')?.1.split_whitespace().skip(11);
++    let mut ticks = || fields.next()?.parse::<f64>().ok();
++    Some((ticks()? + ticks()?) / 100.)
++}
++
++fn peak_mb() -> Option<f64> {
++    let text = std::fs::read_to_string("/proc/self/status").ok()?;
++    let line = text.lines().find(|l| l.starts_with("VmHWM:"))?;
++    Some(line.split_whitespace().nth(1)?.parse::<f64>().ok()? / 1024.)
++}
++
++/// Size and shape of the pieces, to compare kinds of inputs later.
++pub fn pieces(inst: &crate::Instance) {
++    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
++        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
++    };
++    let area = |v: &[[f64; 2]]| {
++        let twice = |k: usize| cross(v[0], v[k], v[(k + 1) % v.len()]);
++        0.5 * (0..v.len()).map(twice).sum::<f64>().abs()
++    };
++    let hull = |v: &[[f64; 2]]| {
++        let mut p = v.to_vec();
++        p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
++        let mut all = Vec::new();
++        for _ in 0..2 {
++            let mut side: Vec<[f64; 2]> = Vec::new();
++            for &q in &p {
++                while side.len() > 1 && cross(side[side.len() - 2], side[side.len() - 1], q) <= 0. {
++                    side.pop();
++                }
++                side.push(q);
++            }
++            side.pop();
++            all.extend(side);
++            p.reverse();
++        }
++        all
++    };
++    let row = |t: &crate::types::PieceType| {
++        if let Some(r) = t.radius {
++            let a = std::f64::consts::PI * r * r;
++            return (t.qty, 0, a, a, 2. * r, 2. * r);
++        }
++        let h = hull(&t.verts);
++        // The narrowest strip around a convex shape lies along one of its edges.
++        let far = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
++        let long = h.iter().flat_map(|&a| h.iter().map(move |&b| far(a, b)));
++        let wide = |k: usize| {
++            let (a, b) = (h[k], h[(k + 1) % h.len()]);
++            h.iter().map(|&c| cross(a, b, c).abs() / far(a, b)).fold(0., f64::max)
++        };
++        let narrow = (0..h.len()).map(wide).fold(f64::INFINITY, f64::min);
++        (t.qty, t.verts.len(), area(&t.verts), area(&h), long.fold(0., f64::max), narrow)
++    };
++    log().pieces = inst.types().iter().map(row).collect();
++}
++
++/// A new phase of the run begins here. The one before it ends.
++pub fn mark(name: &'static str) {
++    let (t, cpu) = (now(), cpu_s());
++    log().marks.push((name, t, cpu));
++}
++
++pub fn tile(v: Value) {
++    log().tiles.push(v);
++}
++
++pub fn period(v: Value) {
++    log().period.push(v);
++}
++
++pub fn end(v: Value) {
++    log().ends.push(v);
++}
++
++pub fn squeeze(v: Value) {
++    log().squeeze.push(v);
++}
++
++pub fn write(path: &Path, outcome: Value) -> Result<(), String> {
++    let log = log();
++    let all = serde_json::json!({
++        "schema": "measure-1",
++        "slots": SLOTS,
++        "peak_mb": peak_mb(),
++        "outcome": outcome,
++        "log": &*log,
++    });
++    std::fs::write(path, all.to_string()).map_err(|e| format!("{}: {e}", path.display()))
++}
++
++/// What a thread does. Its whole time goes to one of these, so they add up to its life.
++pub const SLOTS: [&str; 13] = [
++    "setup", "measure_all", "round", "order", "near", "anywhere", "coarse", "fine", "place",
++    "reweigh", "real_edges", "restore", "plan",
++];
++/// Build the lists of a job, and whatever is left over at its end.
++pub const SETUP: usize = 0;
++/// All pairs again: at the start of a separation and whenever it looks clean.
++pub const MEASURE_ALL: usize = 1;
++/// Choose the pieces of a round and their order, and add up what is left.
++pub const ROUND: usize = 2;
++/// One move: sort the pairs and price the old place.
++pub const ORDER: usize = 3;
++/// One move: 40 random places near the old one.
++pub const NEAR: usize = 4;
++/// One move: 80 random places anywhere.
++pub const ANYWHERE: usize = 5;
++/// One move: go down from the best three.
++pub const COARSE: usize = 6;
++/// One move: go down once more from the best, in small steps.
++pub const FINE: usize = 7;
++/// One move: put the piece there and measure it.
++pub const PLACE: usize = 8;
++/// New penalties after a round.
++pub const REWEIGH: usize = 9;
++/// Check the real outlines.
++pub const REAL_EDGES: usize = 10;
++/// After a strike: back to the best poses.
++pub const RESTORE: usize = 11;
++/// Between two tries: shorten, share, choose where to go on.
++pub const PLAN: usize = 12;
++
++/// The names of `period::Layout`, in its order.
++pub fn kind(layout: u8) -> &'static str {
++    ["cell", "end", "open", "symmetric"][usize::from(layout)]
++}
++
++/// One price in this many is timed in its three parts.
++const EVERY: u32 = 1021;
++
++#[derive(Default, Serialize)]
++struct Job {
++    kind: &'static str,
++    seed: u64,
++    /// Pieces that move, and all pieces.
++    free: usize,
++    pieces: usize,
++    from_ms: f64,
++    until_ms: f64,
++    /// Nanoseconds in each slot.
++    ns: [u64; 13],
++    /// Prices asked for in each slot, and how many of them stopped early.
++    prices: [u64; 13],
++    cut_short: [u64; 13],
++    /// Neighbours in reach, and those that overlapped, summed over these prices.
++    near: [u64; 13],
++    hits: [u64; 13],
++    /// New lists of neighbours.
++    looks: u64,
++    /// Timed prices and their nanoseconds: edge of the sheet, list of neighbours, overlaps.
++    timed: u64,
++    parts_ns: [u64; 3],
++    moves: u64,
++    /// Moves that found a better place, and which share of the gain each step brought:
++    /// near, anywhere, coarse, fine. Summed over these moves.
++    moved: u64,
++    gain: [f64; 4],
++    rounds: u64,
++    real_checks: u64,
++    real_failed: u64,
++    /// Begin, end, length, mode, result, rounds, moves, least overlap (-1: none yet).
++    /// Mode: 0 opening, 1 steps of 1 %, 2 steps of 0.1 %, 3 polish.
++    /// Result: 0 clean, 1 out of time, 2 a teammate is shorter already, 3 stuck.
++    tries: Vec<(f64, f64, f64, u8, u8, u64, u64, f64)>,
++    /// Time, length, how: a mode as above, or 9 for a layout taken from a teammate.
++    best: Vec<(f64, f64, u8)>,
++}
++
++/// One per search job. It writes to the log when the job ends, in whatever way.
++pub struct Meter {
++    last: Instant,
++    slot: usize,
++    turn: u32,
++    job: Job,
++    open: (f64, u64, u64),
++}
++
++impl Meter {
++    pub fn new(kind: &'static str, seed: u64, free: usize, pieces: usize) -> Self {
++        let last = Instant::now();
++        Self {
++            last,
++            slot: SETUP,
++            turn: 0,
++            open: (0., 0, 0),
++            job: Job {
++                kind,
++                seed,
++                free,
++                pieces,
++                from_ms: ms(last),
++                ..Job::default()
++            },
++        }
++    }
++
++    /// The time since the last call belongs to the slot that was open until now.
++    #[inline]
++    pub fn enter(&mut self, slot: usize) {
++        let now = Instant::now();
++        self.job.ns[self.slot] += now.duration_since(self.last).as_nanos() as u64;
++        (self.last, self.slot) = (now, slot);
++    }
++
++    #[inline]
++    pub fn is_in(&self, slot: usize) -> bool {
++        self.slot == slot
++    }
++
++    #[inline]
++    pub fn price(&mut self, near: usize, hits: usize, short: bool) {
++        let k = self.slot;
++        self.job.prices[k] += 1;
++        self.job.near[k] += near as u64;
++        self.job.hits[k] += hits as u64;
++        self.job.cut_short[k] += u64::from(short);
++    }
++
++    #[inline]
++    pub fn looks(&mut self) {
++        self.job.looks += 1;
++    }
++
++    #[inline]
++    pub fn sample(&mut self) -> Option<Instant> {
++        self.turn += 1;
++        if self.turn < EVERY {
++            return None;
++        }
++        self.turn = 0;
++        self.job.timed += 1;
++        Some(Instant::now())
++    }
++
++    #[inline]
++    pub fn part(&mut self, lap: &mut Option<Instant>, part: usize) {
++        if let Some(t) = lap {
++            let now = Instant::now();
++            self.job.parts_ns[part] += now.duration_since(*t).as_nanos() as u64;
++            *t = now;
++        }
++    }
++
++    /// The price of the old place and the best one after each step of a move.
++    pub fn moved(&mut self, v: [f64; 5]) {
++        self.job.moves += 1;
++        let all = v[0] - v[4];
++        if all > 0. && all.is_finite() {
++            self.job.moved += 1;
++            for k in 0..4 {
++                self.job.gain[k] += (v[k] - v[k + 1]) / all;
++            }
++        }
++    }
++
++    pub fn round(&mut self) {
++        self.job.rounds += 1;
++    }
++
++    pub fn real(&mut self, clean: bool) {
++        self.job.real_checks += 1;
++        self.job.real_failed += u64::from(!clean);
++    }
++
++    pub fn try_begins(&mut self) {
++        self.open = (now(), self.job.rounds, self.job.moves);
++    }
++
++    pub fn try_ends(&mut self, length: f64, mode: u8, result: u8, left: f64) {
++        self.enter(PLAN);
++        let (from, rounds, moves) = self.open;
++        let (rounds, moves) = (self.job.rounds - rounds, self.job.moves - moves);
++        let left = if left.is_finite() { left } else { -1. };
++        let row = (from, ms(self.last), length, mode, result, rounds, moves, left);
++        self.job.tries.push(row);
++    }
++
++    pub fn best(&mut self, length: f64, how: u8) {
++        self.job.best.push((now(), length, how));
++    }
++}
++
++impl Drop for Meter {
++    fn drop(&mut self) {
++        self.enter(SETUP);
++        self.job.until_ms = ms(self.last);
++        log().jobs.push(std::mem::take(&mut self.job));
++    }
++}
+diff -ruN goc/src/period/measure_check.rs do/src/period/measure_check.rs
+--- goc/src/period/measure_check.rs
++++ do/src/period/measure_check.rs
+@@ -0,0 +1,62 @@
++//! The same work on real pieces with and without `--features measure`. Both builds must print the
++//! same line `BITS`, so the hooks change no pose. The clock never ends here and no thread shares.
++use super::*;
++
++#[test]
++fn same_work_same_bits() {
++    use std::hash::{DefaultHasher, Hash, Hasher};
++    // Without inputs there is nothing to compare.
++    let Ok(files) = std::env::var("MEASURE_CHECK") else {
++        return;
++    };
++    let cancel = AtomicBool::new(false);
++    let end = Instant::now() + Duration::from_secs(3600);
++    let cancel = &cancel;
++    let clock = Clock { end, cancel };
++    let opts = PeriodOptions::new(1, 0., 0.);
++    for file in files.split(',') {
++        let inst = crate::io::read_instance(file).unwrap();
++        let Prepared { shapes, angles } = preflight(&inst).unwrap();
++        let forms: Vec<_> = (0..shapes.len())
++            .map(|i| Form::new(&shapes[i], &angles[i], clock).unwrap())
++            .collect();
++        let search = Search {
++            inst: &inst,
++            shapes: &shapes,
++            forms: &forms,
++            opts: &opts,
++        };
++        let (begin, mut hash, mut clean) = (Instant::now(), DefaultHasher::new(), 0);
++        for (layout, seed) in [(Layout::Cell, 1), (Layout::Cell, 2), (Layout::Open, 3)] {
++            let mut set = Vec::new();
++            for (t, piece) in inst.types().iter().enumerate() {
++                let p = Pose::new(0., 0.5 * inst.w, forms[t].angles[0]);
++                set.extend((0..piece.qty).map(|_| (t, p)));
++            }
++            let free = set.len();
++            let sets = if layout == Layout::Cell { 2. } else { 1. };
++            let length = sets * inst.set_area() / (0.81 * inst.w);
++            let mut pack = Pack::new(&search, set, free, layout, length, seed);
++            for i in 0..free {
++                if let Some(p) = (0..50).find_map(|_| pack.sample(i, None)) {
++                    pack.pose[i] = p;
++                }
++            }
++            for _ in 0..40 {
++                let done = pack.clean(PATIENCE / 2, 1, &clock, None);
++                for p in &pack.pose {
++                    [p.x, p.y, p.a].map(f64::to_bits).hash(&mut hash);
++                }
++                (pack.length.to_bits(), done).hash(&mut hash);
++                clean += usize::from(done);
++                match done {
++                    true => pack.shorten(0.005 * pack.length),
++                    false => pack.swap(),
++                }
++            }
++        }
++        let secs = begin.elapsed().as_secs_f64();
++        println!("BITS {:016x} clean={clean}", hash.finish());
++        println!("SECS {secs:.3}");
++    }
++}
+diff -ruN goc/src/period/mod.rs do/src/period/mod.rs
+--- goc/src/period/mod.rs
++++ do/src/period/mod.rs
+@@ -15,6 +15,8 @@
+ };
+ use rand::{Rng as _, SeedableRng, rngs::Xoshiro256PlusPlus};
+ use shape::{Outline, Shape, number};
++#[cfg(feature = "measure")]
++use crate::measure;
+ pub(crate) use shape::{Pose, prepare};
+ use std::{
+     f64::consts::{FRAC_PI_2, PI, TAU},
+@@ -885,6 +887,8 @@
+     rng: Rng,
+     /// Least overlap that the last separation reached, and its poses.
+     best: (f64, Vec<Pose>),
++#[cfg(feature = "measure")]
++    m: measure::Meter,
+ }
+ 
+ fn moved(p: &Pose, dx: f64, dy: f64) -> Pose {
+@@ -1008,6 +1012,8 @@
+             best: (f64::INFINITY, Vec::new()),
+             kind,
+             pose,
++#[cfg(feature = "measure")]
++            m: measure::Meter::new(measure::kind(layout as u8), seed, free, n),
+         };
+         (0..n).for_each(|i| pack.settle(i));
+         pack
+@@ -1315,11 +1321,17 @@
+         if self.plain {
+             return self.plain_cost(i, p, limit);
+         }
++#[cfg(feature = "measure")]
++        let mut lap = self.m.sample();
+         let b = self.form(i).bounds(p);
+         let first = self.out_weight[i] * self.outside(i, &b);
+         if first >= limit {
++#[cfg(feature = "measure")]
++            self.m.price(0, 0, true);
+             return first;
+         }
++#[cfg(feature = "measure")]
++        self.m.part(&mut lap, 0);
+         let mut ring = std::mem::take(&mut self.ring);
+         let [x0, x1, y0, y1] = ring.area;
+         if self.descent == 0 || b[0] < x0 || b[1] > x1 || b[2] < y0 || b[3] > y1 {
+@@ -1329,13 +1341,21 @@
+                 1.5 * self.stride
+             };
+             ring.area = [b[0] - m, b[1] + m, b[2] - m, b[3] + m];
++#[cfg(feature = "measure")]
++            self.m.looks();
+             self.look_around(i, ring.area, &mut ring.near);
+             if self.descent > 0 {
+                 ring.near
+                     .sort_unstable_by(|a, b| b.guess.total_cmp(&a.guess));
+             }
+         }
++#[cfg(feature = "measure")]
++        self.m.part(&mut lap, 1);
+         let result = self.add_up(i, (p, &b), first, limit, &mut ring);
++#[cfg(feature = "measure")]
++        self.m.part(&mut lap, 2);
++#[cfg(feature = "measure")]
++        self.m.price(ring.near.len(), ring.parts.len(), result >= limit);
+         self.ring = ring;
+         result
+     }
+@@ -1574,6 +1594,8 @@
+ 
+     /// Move piece `i` to the best place found. False if none is better.
+     fn relocate(&mut self, i: usize) -> bool {
++#[cfg(feature = "measure")]
++        self.m.enter(measure::ORDER);
+         self.order_pairs(i);
+         let p = self.pose[i];
+         let old = self.cost(i, &p, f64::INFINITY);
+@@ -1588,12 +1610,22 @@
+         };
+         kept.add(old, self.pose[i]);
+         let here = Some(self.bounds[i]);
++#[cfg(feature = "measure")]
++        self.m.enter(measure::NEAR);
++#[cfg(feature = "measure")]
++        let mut after_near = f64::NAN;
+         for near in std::iter::repeat_n(here, NEAR).chain(std::iter::repeat_n(None, ANYWHERE)) {
++#[cfg(feature = "measure")]
++            if near.is_none() && self.m.is_in(measure::NEAR) { self.m.enter(measure::ANYWHERE); after_near = kept.found.first().map_or(f64::INFINITY, |f| f.0); }
+             if let Some(p) = self.sample(i, near) {
+                 let v = self.cost(i, &p, kept.limit());
+                 kept.add(v, p);
+             }
+         }
++#[cfg(feature = "measure")]
++        self.m.enter(measure::COARSE);
++#[cfg(feature = "measure")]
++        let after_any = kept.found.first().map_or(f64::INFINITY, |f| f.0);
+         for (v, mut p) in kept.found.clone() {
+             let v = self.descend(i, &mut p, v, [0.25 * side, 0.02 * side], [0.0873, 0.01745]);
+             kept.add(v, p);
+@@ -1602,6 +1634,10 @@
+         let Some(&(v, mut p)) = kept.found.first() else {
+             return false;
+         };
++#[cfg(feature = "measure")]
++        self.m.enter(measure::FINE);
++#[cfg(feature = "measure")]
++        let after_coarse = v;
+         let v = self.descend(
+             i,
+             &mut p,
+@@ -1609,6 +1645,10 @@
+             [0.005 * side, 0.001 * side],
+             [0.00873, 0.000873],
+         );
++#[cfg(feature = "measure")]
++        self.m.moved([old, after_near, after_any, after_coarse, v]);
++#[cfg(feature = "measure")]
++        self.m.enter(measure::PLACE);
+         if v >= old {
+             return false;
+         }
+@@ -1651,6 +1691,8 @@
+         clock: &Clock,
+         team: Option<&Team>,
+     ) -> bool {
++#[cfg(feature = "measure")]
++        self.m.enter(measure::MEASURE_ALL);
+         self.weight.fill(1.);
+         self.out_weight.fill(1.);
+         let mut sum = self.measure_all();
+@@ -1666,6 +1708,10 @@
+                 if clock.out() || team.is_some_and(|t| t.beats(self.length)) {
+                     return false;
+                 }
++#[cfg(feature = "measure")]
++                self.m.enter(measure::ROUND);
++#[cfg(feature = "measure")]
++                self.m.round();
+                 order.clear();
+                 order.extend((0..self.free).filter(|&i| self.collides(i)));
+                 for k in (1..order.len()).rev() {
+@@ -1679,6 +1725,8 @@
+                         self.relocate(i);
+                     }
+                 }
++#[cfg(feature = "measure")]
++                self.m.enter(measure::ROUND);
+                 sum = self.total();
+                 if sum <= 0. {
+                     sum = self.measure_all();
+@@ -1694,8 +1742,12 @@
+                 } else {
+                     idle += 1;
+                 }
++#[cfg(feature = "measure")]
++                self.m.enter(measure::REWEIGH);
+                 self.reweigh();
+             }
++#[cfg(feature = "measure")]
++            self.m.enter(measure::RESTORE);
+             struck = if self.best.0 >= 0.98 * start {
+                 struck + 1
+             } else {
+@@ -1721,6 +1773,8 @@
+             if !self.separate(patience, strikes, clock, team) {
+                 return false;
+             }
++#[cfg(feature = "measure")]
++            self.m.enter(measure::REAL_EDGES);
+             if self.keeps_gap(clock) {
+                 return true;
+             }
+@@ -1767,6 +1821,8 @@
+                 close.push((i, j, self.need - low + MORE_MM));
+             }
+         }
++#[cfg(feature = "measure")]
++        self.m.real(close.is_empty());
+         for &(i, j, more) in &close {
+             self.extra[i * n + j] += more;
+             self.most_extra = self.most_extra.max(self.extra[i * n + j]);
+@@ -1868,6 +1924,8 @@
+         loop {
+             // A crowded strip may keep improving without clearing. Save time
+             // for the next, wider attempt even if patience never runs out.
++#[cfg(feature = "measure")]
++            self.m.try_begins();
+             let clean = if self.open_target.is_some() {
+                 let now = Instant::now();
+                 let attempt = Clock {
+@@ -1878,11 +1936,19 @@
+             } else {
+                 self.clean(PATIENCE, STRIKES, clock, team)
+             };
++#[cfg(feature = "measure")]
++            let why = if clean { 0 } else if clock.out() { 1 } else if team.is_some_and(|t| t.beats(self.length)) { 2 } else { 3 };
++#[cfg(feature = "measure")]
++            let left = self.best.0;
++#[cfg(feature = "measure")]
++            self.m.try_ends(self.length, 0, why, left);
+             if clean {
+                 break;
+             }
+             // Take what others have found by now, or give it more room.
+             if team.is_some_and(|t| t.trade(&mut best)) {
++#[cfg(feature = "measure")]
++                self.m.best(best.0, 9);
+                 (self.length, self.pose) = best;
+                 break;
+             }
+@@ -1900,6 +1966,8 @@
+             }
+         }
+         let mut best = (self.length, self.pose.clone());
++#[cfg(feature = "measure")]
++        self.m.best(best.0, 0);
+         let target = self.open_target.unwrap_or(0.);
+         let mut pool: Vec<(f64, Vec<Pose>)> = Vec::new();
+         let early = Clock {
+@@ -1911,19 +1979,33 @@
+         self.shorten(0.01 * best.0);
+         while best.0 > target && !passed(EXPLORE) && !clock.out() {
+             if team.is_some_and(|t| t.trade(&mut best)) {
++#[cfg(feature = "measure")]
++                self.m.best(best.0, 9);
+                 (fast, self.length) = (false, best.0);
+                 self.pose.clone_from(&best.1);
+                 pool.clear();
+                 self.shorten(0.001 * best.0);
+             }
++#[cfg(feature = "measure")]
++            let mode = if fast { 1 } else { 2 };
++#[cfg(feature = "measure")]
++            self.m.try_begins();
+             let done = !self.blocked()
+                 && match fast {
+                     true => self.clean(PATIENCE * 2 / 5, 1, &early, team),
+                     false => self.clean(PATIENCE, STRIKES, &early, team),
+                 };
++#[cfg(feature = "measure")]
++            let why = if done { 0 } else if early.out() { 1 } else if team.is_some_and(|t| t.beats(self.length)) { 2 } else { 3 };
++#[cfg(feature = "measure")]
++            let left = self.best.0;
++#[cfg(feature = "measure")]
++            self.m.try_ends(self.length, mode, why, left);
+             if done {
+                 best = (self.length, self.pose.clone());
+                 pool.clear();
++#[cfg(feature = "measure")]
++                self.m.best(best.0, mode);
+                 self.shorten(if fast { 0.01 } else { 0.001 } * best.0);
+             } else if fast {
+                 fast = false;
+@@ -1942,9 +2024,13 @@
+             }
+         }
+         while best.0 > target && !clock.out() {
++#[cfg(feature = "measure")]
++            let had = best.0;
+             if let Some(team) = team {
+                 team.trade(&mut best);
+             }
++#[cfg(feature = "measure")]
++            if best.0 < had { self.m.best(best.0, 9); }
+             let late = (begin.elapsed().as_secs_f64() / total - EXPLORE) / (1. - EXPLORE);
+             self.pose.clone_from(&best.1);
+             self.length = best.0;
+@@ -1952,9 +2038,23 @@
+             if self.blocked() {
+                 break;
+             }
++#[cfg(feature = "measure")]
++            self.m.try_begins();
+             if self.clean(PATIENCE, STRIKES + 1, clock, team) {
+                 best = (self.length, self.pose.clone());
+-            }
++#[cfg(feature = "measure")]
++                self.m.try_ends(self.length, 3, 0, 0.);
++#[cfg(feature = "measure")]
++                self.m.best(best.0, 3);
++#[cfg(feature = "measure")]
++                continue;
++            }
++#[cfg(feature = "measure")]
++            let why = if clock.out() { 1 } else if team.is_some_and(|t| t.beats(self.length)) { 2 } else { 3 };
++#[cfg(feature = "measure")]
++            let left = self.best.0;
++#[cfg(feature = "measure")]
++            self.m.try_ends(self.length, 3, why, left);
+         }
+         if let Some(team) = team {
+             team.trade(&mut best);
+@@ -2590,11 +2690,15 @@
+             };
+             let (cell, start, seed) = (&cells[half], &plain[half], seed + i as u64);
+             let end = self.press(cell, period, sets, start, REACH_MM[0], seed, clock, None);
++#[cfg(feature = "measure")]
++            measure::end(serde_json::json!({"kind": "short", "i": i, "half": half, "start": plain[half].front, "front": end.as_ref().map(|e| e.front), "t_ms": measure::now()}));
+             keep(half, end);
+         });
+         // An even count of sets needs only the better kind.
+         let starts = [get(0), get(1)];
+         let (half, m) = self.next_count(period, sets, [starts[0].front, starts[1].front]);
++#[cfg(feature = "measure")]
++        measure::mark("ends_long");
+         let goal = if m % 2 == 0 { [half; 2] } else { [0, 1] };
+         let teams = [0, 1].map(|_: usize| Team::new(at(END_SHARE + ALONE * (1. - END_SHARE))));
+         parallel(least * threads, threads, |i| {
+@@ -2618,6 +2722,8 @@
+                 clock,
+                 Some(team),
+             );
++#[cfg(feature = "measure")]
++            measure::end(serde_json::json!({"kind": "long", "i": i, "half": half, "start": starts[half].front, "front": end.as_ref().map(|e| e.front), "t_ms": measure::now()}));
+             keep(half, end);
+         });
+         [get(0), get(1)]
+@@ -2860,6 +2966,8 @@
+     if clock.out() {
+         return None;
+     }
++#[cfg(feature = "measure")]
++    measure::mark("fields");
+     let begin = Instant::now();
+     let Prepared { shapes, angles } = preflight(inst)?;
+     let threads = opts.threads;
+@@ -2872,6 +2980,8 @@
+     if clock.out() {
+         return None;
+     }
++#[cfg(feature = "measure")]
++    measure::mark("cell_search");
+     let search = Search {
+         inst,
+         shapes: &shapes,
+@@ -2922,10 +3032,18 @@
+     if clock.cancel.load(Ordering::Relaxed) {
+         return None;
+     }
++#[cfg(feature = "measure")]
++    let found: Vec<_> = cells.iter().map(|c| c.as_ref().map(|c| c.0)).collect();
+     let (period, set) = cells.into_iter().min_by(shorter).flatten()?;
++#[cfg(feature = "measure")]
++    measure::mark("ends");
+     let sets = search.end_sets(period, &set);
+     let end = until(begin.elapsed().as_secs_f64() + opts.cap_s);
+     let ends = search.ends(period, &set, sets, threads, seed + 1000, end);
++#[cfg(feature = "measure")]
++    measure::mark("ends_done");
++#[cfg(feature = "measure")]
++    measure::period(serde_json::json!({"period_mm": period, "by_thread": found, "sets_per_end": sets, "fronts": [ends[0].front, ends[1].front], "height": inst.w, "set_area": inst.set_area()}));
+     if clock.cancel.load(Ordering::Relaxed) {
+         return None;
+     }
+@@ -3677,3 +3795,5 @@
+         }
+     }
+ }
++#[cfg(test)] // measure
++mod measure_check;
+diff -ruN goc/src/solve.rs do/src/solve.rs
+--- goc/src/solve.rs
++++ do/src/solve.rs
+@@ -1903,6 +1903,8 @@
+                 if self.opts.keep_going && self.stopped() {
+                     return Ok(());
+                 }
++#[cfg(feature = "measure")]
++                crate::measure::tile(serde_json::json!({"k": jobs[i].k, "symmetric": jobs[i].symmetric, "seed": jobs[i].seed, "length": strip.length, "elapsed_s": strip.elapsed_secs, "last_gain_s": strip.last_improve_secs}));
+                 let CellJob {
+                     k,
+                     seed,
+@@ -2566,6 +2568,8 @@
+                 return;
+             }
+         };
++#[cfg(feature = "measure")]
++        crate::measure::mark("period");
+         self.opts.publish("period", n);
+         let end = start + Duration::from_secs_f64(budget.cell_s + budget.cap_s);
+         let deadline = (end + PERIOD_CERT).min(self.stop);
+@@ -2582,6 +2586,10 @@
+             let repeat = period::find(&inst, &budget, StripJob::default().seed, clock)?;
+             let expired = || cancel.load(Ordering::Acquire) || Instant::now() >= deadline;
+             let fit = repeat.count(inst.l, limit);
++#[cfg(feature = "measure")]
++            crate::measure::mark("certify");
++#[cfg(feature = "measure")]
++            crate::measure::period(serde_json::json!({"fit": fit, "tile_n": n, "lengths": (fit.max(1)..=fit + 3).map(|m| (m, repeat.length(m))).collect::<Vec<_>>()}));
+             let mut winner = None;
+             for m in (n + 1..=fit).rev() {
+                 if expired() {
+@@ -2626,6 +2634,8 @@
+             }
+             _ => {}
+         }
++#[cfg(feature = "measure")]
++        crate::measure::mark("period_end");
+         best.mark("period_end");
+         if debug {
+             let (period, [left, right], fit, extra) =
+@@ -2913,6 +2923,8 @@
+         let limit = self.inst.n_max().min(PLAN_CAP);
+         let lanes = self.opts.threads.saturating_sub(1).clamp(1, VARIANTS.len());
+         let debug = std::env::var_os("HPFN_DEBUG").is_some();
++#[cfg(feature = "measure")]
++        crate::measure::mark("squeeze");
+         self.opts.publish("squeeze", best.0.lock().unwrap().n);
+         for round in 0.. {
+             let n = best.0.lock().unwrap().n;
+@@ -3035,6 +3047,8 @@
+                 break;
+             }
+         }
++#[cfg(feature = "measure")]
++        crate::measure::mark("squeeze_end");
+         best.mark("squeeze_end");
+         failed
+     }
+@@ -3348,6 +3362,8 @@
+         attempt.lock().unwrap().store(true, Ordering::Release);
+     });
+ 
++#[cfg(feature = "measure")]
++    crate::measure::mark("shelf");
+     opts.publish("shelf", 0);
+     let shelf_inst = search.inst.clone();
+     let (shelf_n, shelf) = before(drain_until, &search.live_lanes, move || {
+@@ -3359,6 +3375,8 @@
+     let best = BestStore::new(start, shelf_n, shelf.clone());
+     let mut b_n = 0;
+     if opts.strategy != Strategy::A && !search.stopped() {
++#[cfg(feature = "measure")]
++        crate::measure::mark("tiles");
+         opts.publish("cells", shelf_n);
+         if let Some(b) = search.cells()? {
+             b_n = b.0;
+@@ -3437,6 +3455,8 @@
+         });
+     }
+     drop(done);
++#[cfg(feature = "measure")]
++    crate::measure::mark("search_end");
+     watchdog.join().map_err(|_| "watchdog panicked")?;
+     let Best {
+         n: final_n,
+diff -ruN goc/src/squeeze.rs do/src/squeeze.rs
+--- goc/src/squeeze.rs
++++ do/src/squeeze.rs
+@@ -554,6 +554,10 @@
+     opts: &SqueezeOptions,
+     stop: &dyn Fn() -> bool,
+ ) -> SqueezeResult {
++#[cfg(feature = "measure")]
++    let from_ms = crate::measure::now();
++#[cfg(feature = "measure")]
++    let mut curve: Vec<(f64, f64, usize)> = Vec::new();
+     let start_len = length(inst, sol);
+     let mut result = SqueezeResult {
+         solution: sol.clone(),
+@@ -601,6 +605,8 @@
+                 save(&bodies, &mut checkpoint, &mut result.solution);
+                 result.len = length(inst, &result.solution);
+                 result.steps_ok += 1;
++#[cfg(feature = "measure")]
++                curve.push((crate::measure::now(), result.len, projector.sweeps));
+                 wall = next;
+                 if wall - result.len > step {
+                     wall = result.len + opts.border;
+@@ -617,6 +623,8 @@
+     result.reached = result.len <= target_len;
+     result.sweeps = projector.sweeps;
+     result.rebuilds = projector.rebuilds;
++#[cfg(feature = "measure")]
++    crate::measure::squeeze(serde_json::json!({"from_ms": from_ms, "until_ms": crate::measure::now(), "start_len": start_len, "len": result.len, "target": target_len, "reached": result.reached, "steps_ok": result.steps_ok, "steps_failed": result.steps_failed, "sweeps": result.sweeps, "rebuilds": result.rebuilds, "cancelled": projector.cancelled, "relax": opts.relax, "rot": opts.rot_scale, "step": opts.step, "curve": curve}));
+     result
+ }
+ 
