@@ -172,6 +172,11 @@ jobs:
         run: |
           for f in enc/*.enc; do bash bench/crypt.sh open "$f" "runs/$(basename "$f" .enc)"; done
           mkdir report
+          # The logs of DO hold sizes of the organisers' pieces. The report artifact is not encrypted, so they stay out of it.
+          if [ "$PLAN" = bench/plan_engine_doi_4cpu.json ]; then
+            tar -czf "$RUNNER_TEMP/logs.tar.gz" runs
+            python3 bench/engine_doi/an_kich_thuoc.py runs
+          fi
           tar -czf report/logs.tar.gz runs
       - name: Report
         if: ${{ !contains(inputs.plan, 'full1000') }}
@@ -183,7 +188,7 @@ jobs:
       - name: Where the engine of the team spends its time and loses cloth
         if: inputs.plan == 'plan_engine_doi_4cpu'
         run: |
-          python3 bench/engine_doi/phan_tich.py report/logs.tar.gz report
+          python3 bench/engine_doi/phan_tich.py "$RUNNER_TEMP/logs.tar.gz" report
           cat report/PHAN_TICH.md >> "$GITHUB_STEP_SUMMARY"
       - name: Report by docs/luat_doc_1000_file.md
         if: contains(inputs.plan, 'full1000')

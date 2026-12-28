@@ -15,7 +15,7 @@ Log của một lượt nằm trong `row.json`, trường `stats`. Giờ tính b
 
 | Trường | Nghĩa |
 |---|---|
-| `pieces` | Mỗi loại mảnh một dòng: số lượng, số đỉnh (0 là hình tròn), diện tích, diện tích bao lồi, bề dài nhất, bề hẹp nhất. Không có đường viền |
+| `pieces` | Mỗi loại mảnh một dòng: số lượng, số đỉnh (0 là hình tròn), diện tích, diện tích bao lồi, bề dài nhất, bề hẹp nhất. Không có đường viền. Đây là số đo của đề, nên trong `report/logs.tar.gz` mục này để trống; bản đủ nằm trong các gói `runs-*.enc`. Chạy lại `phan_tich.py` từ bản công khai thì mục 13 thiếu các bảng về mảnh, nên đừng ghi đè `PHAN_TICH.md` |
 | `marks` | Tên giai đoạn bắt đầu, giờ, tổng giây CPU của mọi luồng tới lúc đó |
 | `tiles` | Mỗi viên một dòng: số bộ `k`, chiều dài, số giây đã tìm, giây cải thiện cuối |
 | `period[0]` | Khối cuối: `period_mm`, khối của từng luồng, số bộ mỗi đầu, hai mép đầu, chiều cao tấm, diện tích một bộ |
@@ -37,7 +37,7 @@ Các mốc trong `marks`, theo thứ tự: `read` đọc đề, `shelf` xếp d�
 | `prices`, `cut_short` | Số lần tính giá một chỗ đặt, và số lần dừng sớm vì đã thấy không đáng |
 | `near`, `hits` | Tổng số mảnh lân cận đã xét, và số mảnh thật sự chồng lấn |
 | `looks` | Số lần lập lại danh sách mảnh lân cận |
-| `timed`, `parts_ns` | Cứ 1.021 lần tính giá thì đo một lần, tách ba phần: mép tấm, tìm lân cận, tính chồng lấn |
+| `timed`, `parts_ns` | Cứ 1.021 lần tính giá thì đo một lần, tách ba phần: mép tấm, tìm lân cận, tính chồng lấn. Lần nào dừng ngay ở mép tấm thì không ghi được giờ, nên phần mép tấm hơi thấp hơn thật |
 | `moves`, `moved` | Số lần dời mảnh, và số lần tìm được chỗ tốt hơn |
 | `gain` | Tổng phần đóng góp của bốn bước: thử gần, thử khắp nơi, dò xuống, dò tinh. Chia cho `moved` thì cộng lại bằng 1 |
 | `rounds` | Số vòng gỡ chồng lấn |

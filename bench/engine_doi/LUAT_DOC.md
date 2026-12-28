@@ -38,6 +38,8 @@ Sau khi chạy, xem thêm DO − GOC. Lệch quá 3 lần sai số chuẩn về 
 
 Ba phần cộng lại phải bằng `L × W − N × A`, lệch dưới 1 mm².
 
+Hai dòng "cả lượt cộng đúng 110 giây" và "sổ vải cộng đúng" đúng sẵn theo cách tính, nên chỉ bắt được lỗi viết công thức. Kiểm được số đo thật là sổ giờ của từng luồng, và phép so chiều dài dải với engine: lệch quá 0,000001 mm thì `phan_tich.py` tự dừng.
+
 Sổ nào không khép thì mọi kết luận dựa trên sổ đó bị bỏ, phải tìm lỗi trước.
 
 ## 4. Chấm từng giai đoạn
@@ -53,7 +55,7 @@ Sổ nào không khép thì mọi kết luận dựa trên sổ đó bị bỏ, 
 | dưới 3 | đã bão hòa: muốn hơn phải đổi cách làm |
 
 - **Yếu nhất, đáng sửa nhất:** giai đoạn có trần lớn nhất.
-- **Tốt nhất, kém nhất mỗi giây:** bộ đem lại chia cho số giây dùng.
+- **Tốt nhất, kém nhất mỗi giây:** bộ đem lại chia cho số giây dùng. Riêng viên lấy số bộ mất nếu bỏ hẳn viên, vì khối làm lại gần hết việc của viên. Bảng chấm và phần tóm tắt dùng cùng cách tính này.
 - **Trong một lần dời mảnh:** lấy phần gỡ được chia cho phần giờ. Trên 1 là lãi, dưới 1 là tốn hơn phần nó đem lại.
 
 20% giờ cuối của tìm khối là bước ép tinh. Bỏ nó khác với chạy ngắn hơn, nên con số này chỉ cho biết đoạn đó có ích hay không, không cho biết thêm giờ thì lợi bao nhiêu.

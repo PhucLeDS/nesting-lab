@@ -470,7 +470,7 @@ def main():
             f"- {num(1e9 * moves / max(whole, 1), 0)} lần dời mảnh mỗi giây luồng, mỗi lần {num(whole / 1e3 / max(moves, 1), 0)} µs. "
             f"{num(100 * moved / max(moves, 1), 0)}% lần dời tìm được chỗ tốt hơn.",
             f"- Một lần tính giá: xét mép tấm {num(part[0], 0)} ns, tìm mảnh lân cận {num(part[1], 0)} ns, tính chồng lấn {num(part[2], 0)} ns "
-            f"(đo mẫu {timed} lần).",
+            f"(đo mẫu {timed} lần; số của mép tấm hơi thấp hơn thật).",
             f"- Kiểm cạnh thật {real} lần, {num(100 * bad / max(real, 1), 1)}% phải gỡ lại.", "")
         T["ben_trong_" + ("khoi" if jobs is cells else "hai_dau")] = dict(
             phan_gio={s: ns[k] / max(whole, 1) for k, s in enumerate(SLOTS)}, phan_loi=dict(zip(SLOTS[4:8], gain)),
@@ -522,6 +522,9 @@ def main():
     ends_s = (mean(R, "s_ends")[0] or 0) + (mean(R, "s_ends_long")[0] or 0)
     late_press = 1000 * st.fmean(r.get("squeeze_late", 0) for r in P)
     no_tiles = 1000 * sum(r["loss_no_tiles"] if r["has_period"] else r["n"] - r["shelf_n"] for r in R) / len(R)
+
+    def each(stage, gain):  # số bộ đem chia cho số giây, theo mục 4 của LUAT_DOC.md
+        return no_tiles if stage == "Viên" else gain
     grade = [
         ("Viên", mean(R, "s_tiles")[0], k("sets_tiles"), None, None,
          f"bỏ hẳn viên thì mất {num(no_tiles, 0)} bộ/1.000, vì khối tuần hoàn thay được ở các file còn lại"),
@@ -532,9 +535,10 @@ def main():
     ]
     add("## 12. Chấm từng giai đoạn", "",
         "**Đoạn cuối:** 20% giờ cuối của tìm khối, vòng dài của hai đầu, nửa giờ sau của nén. Đổi mm ra bộ bằng cách chia cho "
-        "chiều dài một bộ, nên không bị làm tròn. **Trần:** thêm bao nhiêu bộ nếu bớt 10% phần vải mất của chính giai đoạn đó.", "",
+        "chiều dài một bộ, nên không bị làm tròn. **Trần:** thêm bao nhiêu bộ nếu bớt 10% phần vải mất của chính giai đoạn đó. "
+        "**Mỗi giây:** số bộ đem lại chia cho số giây; riêng viên lấy số bộ mất nếu bỏ hẳn viên.", "",
         *table(["Giai đoạn", "Nhận xét theo luật", "% giờ", "Đem lại (bộ/1.000)", "Bộ/1.000 mỗi giây", "Đoạn cuối đem lại (bộ/1.000)", "Trần (bộ/1.000)"],
-               [(a, note, num(100 * s / BUDGET_S, 1), num(g, 0), num(g / s, 1) if s > 0.05 else "–", num(q, 1), num(c, 0))
+               [(a, note, num(100 * s / BUDGET_S, 1), num(g, 0), num(each(a, g) / s, 1) if s > 0.05 else "–", num(q, 1), num(c, 0))
                 for a, s, g, q, c, note in grade], 2))
     T["cham"] = [dict(zip(("giai_doan", "giay", "bo_1000", "doan_cuoi", "tran_10", "nhan"), x)) for x in grade]
 
@@ -543,8 +547,7 @@ def main():
     worth = {x: inner["phan_loi"][x] / inner["phan_gio"][x] for x in SLOTS[4:8] if inner["phan_gio"][x]}
     big = max(parts[1:], key=lambda x: x[1])
     room = max((x for x in grade if x[4] is not None), key=lambda x: x[4])
-    # Viên tính theo phần mất đi khi bỏ nó, vì khối tuần hoàn làm lại gần hết việc của viên.
-    fast = [(x[0], x[1], no_tiles if x[0] == "Viên" else x[2]) for x in grade if x[1] > 0.05 and x[0] != "Không dùng tới"]
+    fast = [(x[0], x[1], each(x[0], x[2])) for x in grade if x[1] > 0.05 and x[0] != "Không dùng tới"]
     cpu = [sum(r.get(f"cpu_{q}", 0) for q, _ in PHASES) for r in R]
     cost = max(inner["phan_gio"], key=inner["phan_gio"].get)
     brief = [
