@@ -1,0 +1,5 @@
+# Đúng cấu hình của engine, chia nhau 4 vCPU. Đếm ở hai chỗ nên đặt cả hai; dưới 4 luồng thì mất chặng cuối.
+CUTPLAN_CORES=8
+SOLVER_PROCS=8
+# Như khi chạy ở máy chủ.
+OMP_NUM_THREADS=1

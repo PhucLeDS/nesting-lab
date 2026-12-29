@@ -1,0 +1,11 @@
+# Python 3.13. Engine chỉ cần ortools>=9.15, shapely>=2.0, numpy>=2.0; đây là bản mới nhất ngày 29/12/2026.
+absl-py==2.5.1
+immutabledict==4.3.1
+numpy==2.6.0
+ortools==9.15.6755
+pandas==3.1.2
+protobuf==6.33.6
+python-dateutil==4.0.0
+shapely==2.2.0
+typing_extensions==4.16.0
+tzdata==2026.6

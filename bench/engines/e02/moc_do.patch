@@ -1,0 +1,722 @@
+diff --git a/backend/planner.py b/backend/planner.py
+--- a/backend/planner.py
++++ b/backend/planner.py
+@@ -11,6 +11,7 @@ Auto-Suggested Size Ratio.
+ 
+ from __future__ import annotations
+ 
++import moc_do  # measure
+ import itertools
+ import math
+ import threading
+@@ -276,6 +277,7 @@ def _split_plies_into_spreads(total_plies: int, max_plies_per_spread: int | None
+     return spreads
+ 
+ 
++@moc_do.quanh("milp", trong="plan", ra=lambda kq: dict(co=kq is not None))  # measure
+ def _solve_milp_instance(
+     sizes: list[str],
+     ord_vec: list[int],
+@@ -616,6 +618,7 @@ def run_cut_order_plan(
+     def _stopped() -> bool:
+         return stop_event is not None and stop_event.is_set()
+ 
++    moc_do.mark("read", "read")  # measure
+     schema_errs = validate_input_schema(inp)
+     if schema_errs:
+         raise ValueError("File đầu vào không hợp lệ: " + "; ".join(schema_errs))
+@@ -1107,6 +1110,7 @@ def run_cut_order_plan(
+                                 live_milp_rts.add(cand_rts[k_i])
+                                 new_live_map[cand_rts[k_i]] = int(pl)
+                         last_live_sol_plies = new_live_map
++                        moc_do.plan("live", q_fab_mm, q_eff, [[sum(c for _, c in rt), n] for rt, n in new_live_map.items()])  # measure
+                         previews = []
+                         for k_i, pl in sorted(
+                             ((i, p) for i, p in enumerate(q_plies) if p > 0),
+@@ -1394,12 +1398,14 @@ def run_cut_order_plan(
+             if not done_rts:
+                 return None
+             done_vecs = [rt_to_vec_all[rt] for rt in done_rts]
++            moc_g = moc_do.dong("viec", ten="price", trong="plan")  # measure
+             lp_res = linprog(
+                 np.array([float(pool_best[rt]["length_mm"]) for rt in done_rts], dtype=np.float64),
+                 A_eq=np.array(done_vecs, dtype=np.float64).T,
+                 b_eq=np.array(ord_vec, dtype=np.float64),
+                 method="highs",
+             )
++            moc_g.xong()  # measure
+             if lp_res.status != 0 or lp_res.eqlin is None or lp_res.eqlin.marginals is None:
+                 return None
+             prices = np.asarray(lp_res.eqlin.marginals, dtype=np.float64)
+@@ -1500,6 +1506,10 @@ def run_cut_order_plan(
+         return chosen_rt, t_job, [pool_best[a_rt]["placements"], pool_best[b_rt]["placements"]], 0.0015, "fast_fail"
+ 
+     active_futs: dict[Any, tuple[tuple[str, int], ...]] = {}
++    moc_do.mark("search", "nest")  # measure
++    moc_do.route("slots", total_slots)  # measure
++    moc_do.x("queue", so=len(init_queue_vecs), base_s=round(base_t, 2), phoi_co=len(universe_vecs))  # measure
++    moc_pha = None  # measure
+     pool_exec = ThreadPoolExecutor(max_workers=max(1, total_slots))
+     try:
+         while True:
+@@ -1510,6 +1520,7 @@ def run_cut_order_plan(
+                 if nxt is None:
+                     break
+                 rt, t_job, st_blocks, ws_val, prof_name = nxt
++                moc_do.x("task", phoi=[c for _, c in rt], xin_s=round(t_job, 2), kieu="moi" if not st_blocks else "ghep" if len(st_blocks) > 1 else "doi co" if ws_val == 0.01 else "tiep", ho_so=prof_name, dang_chay=len(active_futs))  # measure
+                 rem_now = _rem_dispatch()
+                 if not fast_test_mode and rem_now < 0.9 and sum(c for _, c in rt) > 1:
+                     break
+@@ -1568,6 +1579,7 @@ def run_cut_order_plan(
+                     res = None
+                 if res is not None:
+                     res_len = float(res["length_mm"])
++                    moc_do.x("so_do", ai="finals-nest", id="/".join(f"{s}:{c}" for s, c in rt), bo=sum(c for _, c in rt), dai=res_len, cu=pool_best[rt]["length_mm"] if rt in pool_best else None)  # measure
+                     if rt in expected_map:
+                         e_val = expected_map.pop(rt)
+                         v_r = rt_to_vec_all.get(rt)
+@@ -1600,6 +1612,7 @@ def run_cut_order_plan(
+             else:
+                 p_code = "phase_2"
+                 p_label = "Pha 2: Định giá LP & Mở rộng phối cỡ"
++            moc_pha = p_code if p_code == moc_pha else moc_do.mark(p_code, "nest") or p_code  # measure
+             pct_now = min(88, max(10, int(10 + 78 * min(1.0, el_loop / max(search_budget, 1.0)))))
+             best_eff_txt = (
+                 f" · Tốt nhất: {live_best_state['best_efficiency_pct']:.2f}% ({live_best_state['best_fabric_m']:.2f} m)"
+@@ -1620,6 +1633,7 @@ def run_cut_order_plan(
+             )
+     finally:
+         run_cancelled.set()
++        moc_do.mark("search_end", "plan")  # measure
+         has_inflight = bool(active_futs)
+         pool_exec.shutdown(wait=False, cancel_futures=True)
+         if orch_client is not None and (has_inflight or _stopped()):
+@@ -1656,6 +1670,7 @@ def run_cut_order_plan(
+                 )
+             if em_res is None or (max_table_length is not None and float(em_res["length_mm"]) > max_table_length + EPS):
+                 items_em = _build_items_for_ratio(inp, rd)
++                moc_do.route("shelf", "thiếu sơ đồ một bộ")  # measure
+                 em_res = _deterministic_shelf_fallback(
+                     inp,
+                     items_em,
+@@ -1735,6 +1750,7 @@ def run_cut_order_plan(
+     # ------------------------------------------------------------------
+     _emit("phase_c", 90, "Đang tổng hợp 3 phương án tối ưu...")
+     _emit_live("finalizing", "Đang tổng hợp 3 phương án tối ưu...", jobs_done, 0, force_eval=False)
++    moc_do.mark("plan", "plan")  # measure
+     K = len(valid_rt_list)
+     L_arr = np.array(valid_lengths, dtype=np.float64)
+     ones_y = np.ones(K, dtype=np.float64)
+@@ -1970,6 +1986,7 @@ def run_cut_order_plan(
+     _emit("phase_c", 92, "Đang chạy bộ kiểm tra chuẩn (Validator eps = 0.01 mm) & tính 8 chỉ số...")
+     elapsed_sec = time.perf_counter() - t_start
+ 
++    moc_do.mark("check", "certify")  # measure
+     plans_out: list[dict[str, Any]] = []
+     for _, _, plies in scored_sols:
+         plies_pairs = [(valid_rt_list[k], int(p)) for k, p in enumerate(plies) if p > 0]
+@@ -2006,6 +2023,7 @@ def run_cut_order_plan(
+ 
+     # Sort plans strictly descending by efficiency (PA 1 >= PA 2 >= PA 3); within equal
+     # displayed % and 1 cm fabric tie, prefer fewer independent spreads, then fewer markers.
++    moc_do.mark("certify", "certify")  # measure
+     plans_out.sort(
+         key=lambda p: (
+             0 if p["valid"] else 1,
+@@ -2067,6 +2085,9 @@ def run_cut_order_plan(
+ 
+     _emit("done", 100, f"Hoàn tất 3 phương án trong {elapsed_sec:.2f}s!")
+ 
++    moc_do.plan("final", best_plan["metrics"]["total_fabric_m"] * 1000, best_plan["metrics"]["overall_efficiency_pct"], [[m["total_sets"], sum(m["spreads"])] for m in best_plan["marker_details"]])  # measure
++    moc_do.x("options", cac=[dict(ten=p["plan_id"], dat=p["valid"], vai_mm=p["metrics"]["total_fabric_m"] * 1000, ke_hoach=[[m["total_sets"], sum(m["spreads"])] for m in p["marker_details"]]) for p in plans_out])  # measure
++    moc_do.mark("exit", "idle")  # measure
+     return {
+         "direction_mode": direction_mode,
+         "input_summary": summarize_input(inp),
+diff --git a/backend/solver_engine.py b/backend/solver_engine.py
+--- a/backend/solver_engine.py
++++ b/backend/solver_engine.py
+@@ -8,6 +8,7 @@ fallback to `solver_strip` / deterministic shelf packing.
+ from __future__ import annotations
+ 
+ from concurrent.futures import ThreadPoolExecutor, as_completed
++import moc_do  # measure
+ import hashlib
+ import json
+ import os
+@@ -445,6 +446,7 @@ def _validate_and_finalize(
+             "ratio": dict(ratio),
+         }
+     items = _build_items_for_ratio(inp, ratio)
++    moc_do.route("shelf", "bài của lõi không qua kiểm")  # measure
+     fb = _deterministic_shelf_fallback(
+         inp,
+         items,
+@@ -570,6 +572,7 @@ def nest_one_marker_direct(
+             clean["sym_placements"] = mres.sym_placements
+     else:
+         items = _build_items_for_ratio(inp, rd)
++        moc_do.route("shelf", "lõi hỏng")  # measure
+         clean = _deterministic_shelf_fallback(
+             inp,
+             items,
+diff --git a/executor.py b/executor.py
+--- a/executor.py
++++ b/executor.py
+@@ -6,6 +6,7 @@
+ """
+ from __future__ import annotations
+ 
++import moc_do  # measure
+ from concurrent.futures import ThreadPoolExecutor, as_completed
+ from dataclasses import dataclass
+ import json
+@@ -65,6 +66,7 @@ class MarkerResult:
+     sym_placements: list[dict[str, Any]] | None = None
+ 
+ 
++@moc_do.quanh("finals-nest", k="nest", vao=lambda inp_json_str, job, bin_path=None, timeout_sec=None: dict(ai="finals-nest", bo=sum(job.ratio.values()), phoi=list(job.ratio.values()), xin_s=round(job.time_sec, 2), kieu="moi" if not job.stitch_blocks else "ghep" if len(job.stitch_blocks) > 1 else "doi co" if job.warm_step == 0.01 else "tiep", seed=job.seed), ra=lambda kq: dict(dai1=kq.length_mm, tho=kq.sparrow_len_mm, lp_mm=kq.squeezed_mm, chong=kq.max_viol_mm, giay=kq.sec))  # measure
+ def run_finals_nest_local(
+     inp_json_str: str,
+     job: MarkerJob,
+diff --git a/solver/src/lib.rs b/solver/src/lib.rs
+--- a/solver/src/lib.rs
++++ b/solver/src/lib.rs
+@@ -614,6 +614,12 @@ fn run_single_worker(
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("built", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::x("built", &format!(",\"sym\":{sym},\"tiep\":{use_stitch},\"dai\":{:.3}", prob.strip_width()));
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::PLAN);
+     let mut sep = Separator::new(
+         prob,
+         Xoshiro256PlusPlus::seed_from_u64(rng.random()),
+@@ -635,6 +641,8 @@ fn run_single_worker(
+     }
+ 
+     // For stitched starts, resolve any tiny residual CD grazing loss quickly before shrinking
++    #[cfg(feature = "measure")]
++    let mut moc_g = sparrow::moc::dong("start");
+     if use_stitch && sep.ct.get_total_loss() > 0.0 {
+         let init_sep_dl = Instant::now() + Duration::from_secs_f32((search_budget * 0.15).min(1.5));
+         let init_term = DeadlineTerm {
+@@ -673,6 +681,8 @@ fn run_single_worker(
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    { moc_g.chu("ai", "finals-nest").tho("tiep", use_stitch).tho("duoc", sep.ct.get_total_loss() == 0.0).so("dai", sep.prob.strip_width()); drop(moc_g); sparrow::moc::vao(sparrow::moc::PLAN); }
+     let mut best_sol: SPSolution = sep.prob.save();
+     let mut best_feasible = sep.ct.get_total_loss() == 0.0;
+     let mut best_width = best_sol.strip_width();
+@@ -720,7 +730,11 @@ fn run_single_worker(
+                 break;
+             }
+         }
++        #[cfg(feature = "measure")]
++        let mut moc_t = sparrow::moc::thu("finals-nest", "explore", current_width);
+         let (cand_sol, ct_snap) = sep.separate(&expl_term, &mut listener);
++        #[cfg(feature = "measure")]
++        { moc_t.tho("duoc", ct_snap.get_total_loss() == 0.0).so("con_chong", ct_snap.get_total_loss()); drop(moc_t); sparrow::moc::vao(sparrow::moc::PLAN); }
+         let loss = ct_snap.get_total_loss();
+         if loss == 0.0 {
+             if !best_feasible || current_width < best_width - 1e-3 {
+@@ -781,12 +795,28 @@ fn run_single_worker(
+                 vec![]
+             };
+             if fail_streak % 3 == 0 {
++                #[cfg(feature = "measure")]
++                sparrow::moc::vao(sparrow::moc::DISRUPT);
++                #[cfg(feature = "measure")]
++                sparrow::moc::dem(sparrow::moc::LNS, 1);
+                 lns_disrupt(task, &mut sep);
++                #[cfg(feature = "measure")]
++                sparrow::moc::vao(sparrow::moc::PLAN);
+             } else {
++                #[cfg(feature = "measure")]
++                sparrow::moc::vao(sparrow::moc::DISRUPT);
++                #[cfg(feature = "measure")]
++                sparrow::moc::dem(sparrow::moc::SWAPS, 1);
+                 disrupt_solution(&mut sep, &cfg);
++                #[cfg(feature = "measure")]
++                sparrow::moc::vao(sparrow::moc::PLAN);
+             }
+             if sym {
++                #[cfg(feature = "measure")]
++                sparrow::moc::vao(sparrow::moc::SYMMETRY);
+                 restore_symmetry(&mut sep, &before);
++                #[cfg(feature = "measure")]
++                sparrow::moc::vao(sparrow::moc::PLAN);
+             }
+         }
+     }
+@@ -840,7 +870,11 @@ fn run_single_worker(
+         if sep.change_strip_width(next_w, split).is_err() {
+             break;
+         }
++        #[cfg(feature = "measure")]
++        let mut moc_t = sparrow::moc::thu("finals-nest", "compress", next_w);
+         let (comp_sol, ct_snap) = sep.separate(&cmpr_term, &mut listener);
++        #[cfg(feature = "measure")]
++        { moc_t.tho("duoc", ct_snap.get_total_loss() == 0.0).so("con_chong", ct_snap.get_total_loss()); drop(moc_t); sparrow::moc::vao(sparrow::moc::PLAN); }
+         if ct_snap.get_total_loss() == 0.0 {
+             best_width = next_w;
+             best_sol = comp_sol;
+@@ -877,7 +911,15 @@ fn run_single_worker(
+         .iter()
+         .map(|p| p.world_bb(&task.exact_shapes)[2])
+         .fold(0.0f64, f64::max);
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::REAL_EDGES);
+     let raw_viol = max_violation(&task.exact_shapes, &raw_pcs, task.w_fabric, raw_len, req_gap);
++    #[cfg(feature = "measure")]
++    sparrow::moc::dem(sparrow::moc::REAL_CHECKS, 1);
++    #[cfg(feature = "measure")]
++    sparrow::moc::dem(sparrow::moc::REAL_FAILED, u64::from(!(raw_viol < 2e-3)));
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::PLAN);
+ 
+     if is_cancelled() {
+         anyhow::bail!("cancelled");
+@@ -886,6 +928,10 @@ fn run_single_worker(
+     // Stage 4: Exact-polygon 2-DOF banded Cholesky LP compaction (gap = req_gap + margin, pad = 0.001 mm)
+     let lp_dl = total_end.max(Instant::now() + Duration::from_millis(250));
+     let (mut best_pcs, mut best_sids, mut best_len, mut best_viol) = if best_feasible && raw_viol < 5e-2 {
++        #[cfg(feature = "measure")]
++        let mut moc_l = sparrow::moc::dong("lp");
++        #[cfg(feature = "measure")]
++        { moc_l.chu("ai", "finals-nest").chu("tu", "sparrow").so("dai0", raw_len); sparrow::moc::vao(sparrow::moc::LP); }
+         let (sq_pcs, sq_len) = squeeze_exact_cancellable(
+             &task.exact_shapes,
+             &raw_pcs,
+@@ -899,7 +945,17 @@ fn run_single_worker(
+         if is_cancelled() {
+             anyhow::bail!("cancelled");
+         }
++        #[cfg(feature = "measure")]
++        { moc_l.so("dai1", sq_len); drop(moc_l); }
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::REAL_EDGES);
+         let sq_viol = max_violation(&task.exact_shapes, &sq_pcs, task.w_fabric, sq_len, req_gap);
++        #[cfg(feature = "measure")]
++        sparrow::moc::dem(sparrow::moc::REAL_CHECKS, 1);
++        #[cfg(feature = "measure")]
++        sparrow::moc::dem(sparrow::moc::REAL_FAILED, u64::from(!(sq_viol < 2e-3)));
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::PLAN);
+         if sq_viol < 2e-3 && (sq_len <= raw_len + 1e-3 || raw_viol >= 2e-3) {
+             (sq_pcs, set_ids.clone(), sq_len, sq_viol)
+         } else if raw_viol < 2e-3 {
+@@ -933,6 +989,10 @@ fn run_single_worker(
+             anyhow::bail!("cancelled");
+         }
+         let fl_dl = Instant::now() + Duration::from_millis(800);
++        #[cfg(feature = "measure")]
++        let mut moc_l = sparrow::moc::dong("lp");
++        #[cfg(feature = "measure")]
++        { moc_l.chu("ai", "finals-nest").chu("tu", "start").so("dai0", fl_len); sparrow::moc::vao(sparrow::moc::LP); }
+         let (sq_fl, sq_fl_len) = squeeze_exact_cancellable(
+             &task.exact_shapes,
+             &fl_pcs,
+@@ -946,7 +1006,17 @@ fn run_single_worker(
+         if is_cancelled() {
+             anyhow::bail!("cancelled");
+         }
++        #[cfg(feature = "measure")]
++        { moc_l.so("dai1", sq_fl_len); drop(moc_l); }
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::REAL_EDGES);
+         let sq_fl_viol = max_violation(&task.exact_shapes, &sq_fl, task.w_fabric, sq_fl_len, req_gap);
++        #[cfg(feature = "measure")]
++        sparrow::moc::dem(sparrow::moc::REAL_CHECKS, 1);
++        #[cfg(feature = "measure")]
++        sparrow::moc::dem(sparrow::moc::REAL_FAILED, u64::from(!(sq_fl_viol < 2e-3)));
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::PLAN);
+         if sq_fl_viol < 2e-3 && sq_fl_len < best_len {
+             best_pcs = sq_fl;
+             best_sids = fl_sids;
+@@ -975,6 +1045,8 @@ fn run_single_worker(
+     }
+ 
+     // Ultra-safe fallback: exact f64 shelf packer
++    #[cfg(feature = "measure")]
++    sparrow::moc::route("core_shelf", "không gỡ hết chồng");
+     let (sh_pcs, sh_sids, sh_len) = task.exact_shelves(&plan);
+     let sh_viol = max_violation(&task.exact_shapes, &sh_pcs, task.w_fabric, sh_len, req_gap);
+     Ok(WorkerResult {
+@@ -1096,11 +1168,17 @@ pub fn solve_marker_task(
+         anyhow::bail!("cancelled");
+     }
+ 
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("done", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::xa();
+     let best = results
+         .into_iter()
+         .min_by(|a, b| a.length_mm.total_cmp(&b.length_mm))
+         .unwrap_or_else(|| {
+             let plan = task.variant_plan(0);
++            #[cfg(feature = "measure")]
++            sparrow::moc::route("core_shelf", "luồng hỏng");
+             let (pcs, set_ids, len) = task.exact_shelves(&plan);
+             let viol = max_violation(&task.exact_shapes, &pcs, task.w_fabric, len, task.min_gap_mm);
+             WorkerResult {
+diff --git a/solver/src/main.rs b/solver/src/main.rs
+--- a/solver/src/main.rs
++++ b/solver/src/main.rs
+@@ -27,6 +27,12 @@ fn main() -> Result<()> {
+ 
+     let t0 = std::time::Instant::now();
+     init_solver_globals();
++    #[cfg(feature = "measure")]
++    sparrow::moc::toi_da_thu(300);
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong_loi("finals-nest", sparrow::moc::SETUP);
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("setup", "nest");
+ 
+     let input_path = &args[1];
+     let raw: RawInput = serde_json::from_str(
+@@ -111,7 +117,13 @@ fn main() -> Result<()> {
+         None
+     };
+ 
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::NFP);
+     let shared_tab = build_marker_nfp_if_worthwhile(&task, time_sec, threads);
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::SETUP);
++    #[cfg(feature = "measure")]
++    sparrow::moc::x("run", &format!(",\"ai\":\"finals-nest\",\"seed\":{seed},\"xin_s\":{time_sec},\"luong_xin\":{threads},\"manh\":{},\"simd\":{},\"bang\":{}", task.total_pieces, cfg!(feature = "simd"), shared_tab.is_some()));
+     let cfg = SolveConfig {
+         requested_mode,
+         effective_mode,
+diff --git a/solver/vendor/sparrow/src/eval/fast.rs b/solver/vendor/sparrow/src/eval/fast.rs
+--- a/solver/vendor/sparrow/src/eval/fast.rs
++++ b/solver/vendor/sparrow/src/eval/fast.rs
+@@ -615,6 +615,8 @@ impl SampleEvaluator for FastEvaluator<'_> {
+     fn evaluate_sample(&mut self, dt: DTransformation, ub: Option<SampleEval>) -> SampleEval {
+         let t = crate::prof::now();
+         let r = self.eval(dt, ub);
++        #[cfg(feature = "measure")]
++        crate::moc::gia(matches!(r, SampleEval::Invalid));
+         crate::prof::add(1, t);
+         r
+     }
+diff --git a/solver/vendor/sparrow/src/eval/nfp45.rs b/solver/vendor/sparrow/src/eval/nfp45.rs
+--- a/solver/vendor/sparrow/src/eval/nfp45.rs
++++ b/solver/vendor/sparrow/src/eval/nfp45.rs
+@@ -762,6 +762,8 @@ impl SampleEvaluator for Nfp45Evaluator<'_> {
+     fn evaluate_sample(&mut self, dt: DTransformation, ub: Option<SampleEval>) -> SampleEval {
+         let t = crate::prof::now();
+         let r = self.eval(dt, ub);
++        #[cfg(feature = "measure")]
++        crate::moc::gia(matches!(r, SampleEval::Invalid));
+         crate::prof::add(1, t);
+         r
+     }
+diff --git a/solver/vendor/sparrow/src/lib.rs b/solver/vendor/sparrow/src/lib.rs
+--- a/solver/vendor/sparrow/src/lib.rs
++++ b/solver/vendor/sparrow/src/lib.rs
+@@ -6,6 +6,8 @@ use jagua_rs::Instant;
+ use numfmt::{Formatter, Precision, Scales};
+ use std::sync::LazyLock;
+ 
++#[cfg(feature = "measure")]
++pub mod moc;
+ pub mod optimizer;
+ pub mod quantify;
+ pub mod sample;
+diff --git a/solver/vendor/sparrow/src/optimizer/separator.rs b/solver/vendor/sparrow/src/optimizer/separator.rs
+--- a/solver/vendor/sparrow/src/optimizer/separator.rs
++++ b/solver/vendor/sparrow/src/optimizer/separator.rs
+@@ -110,6 +110,10 @@ impl Separator {
+         if let Some(res) = self.separate_flat_nfp(term, sol_listener) {
+             return res;
+         }
++        #[cfg(feature = "measure")]
++        { static MOT: std::sync::Once = std::sync::Once::new(); MOT.call_once(|| crate::moc::route("flat", false)); }
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::PLAN);
+         let t_tot = crate::prof::now();
+         let mut min_loss_sol = (self.prob.save(), self.ct.save());
+         let mut min_loss = self.ct.get_total_loss();
+@@ -163,7 +167,11 @@ impl Separator {
+                 sol_listener.report_separation_progress(progress(n_iter + 1, min_loss));
+                 // Update the GLS weights
+                 let t = crate::prof::now();
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::REWEIGH);
+                 self.ct.update_weights();
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 crate::prof::add(9, t);
+                 n_iter += 1;
+             }
+@@ -175,7 +183,11 @@ impl Separator {
+                 // Substantial improvement, reset strike counter
+                 n_strikes = 0;
+             }
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::RESTORE);
+             self.rollback(&min_loss_sol.0, Some(&min_loss_sol.1));
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::PLAN);
+         }
+         crate::prof::add(0, t_tot);
+         let secs = start.elapsed().as_secs_f32();
+@@ -239,6 +251,8 @@ impl Separator {
+         let density = self.prob.density() * 100.0;
+         let flat_sym = FLAT_SYM.get();
+ 
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::SYNC);
+         // Populate dense `0..n` state aligned 1-to-1 with `self.ct.pk_idx_map[pk]`.
+         let mut pks = vec![PItemKey::default(); n];
+         let mut items: Vec<Option<Arc<Item>>> = vec![None; n];
+@@ -282,6 +296,10 @@ impl Separator {
+ 
+                 let t_tot = crate::prof::now();
+                 let start = Instant::now();
++                #[cfg(feature = "measure")]
++                { static MOT: std::sync::Once = std::sync::Once::new(); MOT.call_once(|| crate::moc::route("flat", true)); }
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 let mut min_dt = dt.clone();
+                 let mut min_pair_loss: Vec<f32> = self.ct.pair_collisions.data.iter().map(|e| e.loss).collect();
+                 let mut min_cont_loss: Vec<f32> = self.ct.container_collisions.iter().map(|e| e.loss).collect();
+@@ -306,6 +324,10 @@ impl Separator {
+ 
+                     while n_iter_no_improvement < self.config.iter_no_imprv_limit && !term.kill() {
+                         // Algorithm 5 (in-place flat move_items)
++                        #[cfg(feature = "measure")]
++                        crate::moc::vao(crate::moc::ROUND);
++                        #[cfg(feature = "measure")]
++                        crate::moc::dem(crate::moc::ROUNDS, 1);
+                         candidates.clear();
+                         for i in 0..n {
+                             if frozen[i] {
+@@ -345,6 +367,8 @@ impl Separator {
+                                 continue;
+                             }
+ 
++                            #[cfg(feature = "measure")]
++                            crate::moc::vao(crate::moc::ORDER);
+                             let sc = if quick_on && base_sc.n_container_samples < 100 && w_rng.random_bool(0.8) {
+                                 SampleConfig { n_container_samples: 10, n_focussed_samples: 10, n_coord_descents: 1 }
+                             } else {
+@@ -358,6 +382,8 @@ impl Separator {
+                             let (new_dt, eval) = best_sample.expect("search_placement should always return a sample");
+ 
+                             // Find symmetric partner BEFORE updating pose of `i`
++                            #[cfg(feature = "measure")]
++                            crate::moc::vao(crate::moc::SYMMETRY);
+                             let t_p = crate::prof::now();
+                             let partner_idx = if flat_sym {
+                                 let im = flat_image_rect(cont, dt[i]);
+@@ -379,6 +405,8 @@ impl Separator {
+ 
+                             let t_m = crate::prof::now();
+                             // Apply flat move for `i` (ZERO Jagua CDE update, ZERO SPolygon alloc!)
++                            #[cfg(feature = "measure")]
++                            crate::moc::vao(crate::moc::PLACE);
+                             let new_r = angle_idx8(new_dt.rotation()).unwrap_or(rot[i]);
+                             let new_p = new_dt.translation();
+                             dt[i] = new_dt;
+@@ -408,6 +436,8 @@ impl Separator {
+                                 flat_losses(tab, cont, q, &ty, &rot, &pos, &bb, exempt[q], &mut self.ct);
+                             }
+                             crate::prof::add(6, t_m);
++                            #[cfg(feature = "measure")]
++                            crate::moc::vao(crate::moc::ROUND);
+ 
+                             total_moves += 1;
+                             total_evals += n_evals;
+@@ -441,9 +471,13 @@ impl Separator {
+                         }
+ 
+                         sol_listener.report_separation_progress(progress(n_iter + 1, min_loss));
++                        #[cfg(feature = "measure")]
++                        crate::moc::vao(crate::moc::REWEIGH);
+                         let t_w = crate::prof::now();
+                         self.ct.update_weights();
+                         crate::prof::add(9, t_w);
++                        #[cfg(feature = "measure")]
++                        crate::moc::vao(crate::moc::PLAN);
+                         n_iter += 1;
+                     }
+ 
+@@ -454,6 +488,8 @@ impl Separator {
+                     }
+ 
+                     // Zero-CDE flat rollback to `min_dt` (keeping GLS weights!)
++                    #[cfg(feature = "measure")]
++                    crate::moc::vao(crate::moc::RESTORE);
+                     dt.copy_from_slice(&min_dt);
+                     for i in 0..n {
+                         let r = angle_idx8(dt[i].rotation()).unwrap_or(rot[i]);
+@@ -470,6 +506,8 @@ impl Separator {
+                     }
+                 }
+ 
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::SYNC);
+                 crate::prof::add(0, t_tot);
+                 Some((min_dt, min_pair_loss, min_cont_loss, total_moves, total_evals, n_iter, start.elapsed().as_secs_f32()))
+             })
+diff --git a/solver/vendor/sparrow/src/optimizer/worker.rs b/solver/vendor/sparrow/src/optimizer/worker.rs
+--- a/solver/vendor/sparrow/src/optimizer/worker.rs
++++ b/solver/vendor/sparrow/src/optimizer/worker.rs
+@@ -34,6 +34,10 @@ impl SeparatorWorker {
+ 
+     /// Algorithm 5 from https://doi.org/10.48550/arXiv.2509.13329
+     pub fn move_items(&mut self) -> SepStats {
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::ROUND);
++        #[cfg(feature = "measure")]
++        crate::moc::dem(crate::moc::ROUNDS, 1);
+         // Collect all colliding items in a random order
+         let candidates = self.prob.layout().placed_items().keys()
+             .filter(|pk| self.ct.get_loss(*pk) > 0.0 && !self.frozen.contains(pk))
+@@ -48,6 +52,8 @@ impl SeparatorWorker {
+             if !self.prob.layout().placed_items().contains_key(pk) { continue; } // already moved together with its symmetric partner
+             // First check if the item is still colliding
+             if self.ct.get_loss(pk) > 0.0 {
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ORDER);
+                 let item = self.prob.layout().placed_items()[pk].item();
+ 
+                 #[cfg(feature = "simd")]
+@@ -60,9 +66,13 @@ impl SeparatorWorker {
+                 let (new_dt, _eval) = best_sample.expect("search_placement should always return a sample");
+ 
+                 // Move the item to the new position
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::SYMMETRY);
+                 let t = crate::prof::now();
+                 let q = partner(self.prob.layout(), &self.ct, pk);
+                 crate::prof::add(10, t);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLACE);
+                 let t = crate::prof::now();
+                 #[cfg(feature = "simd")]
+                 let skip_losses = crate::sample::opt()
+@@ -84,6 +94,8 @@ impl SeparatorWorker {
+                     self.move_item(q, im);
+                 }
+                 crate::prof::add(6, t);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ROUND);
+                 total_moves += 1;
+                 total_evals += n_evals;
+             }
+diff --git a/solver/vendor/sparrow/src/sample/search.rs b/solver/vendor/sparrow/src/sample/search.rs
+--- a/solver/vendor/sparrow/src/sample/search.rs
++++ b/solver/vendor/sparrow/src/sample/search.rs
+@@ -63,6 +63,8 @@ pub fn search_placement_ref(cont: Rect, item: &Item, ref_pose: Option<(DTransfor
+     let focussed_sampler = match ref_pose {
+         Some((dt, pi_bbox)) => {
+             //Add the current placement (and evaluation) as a candidate
++            #[cfg(feature = "measure")]
++            if !crate::moc::dang(crate::moc::DISRUPT) { crate::moc::vao(crate::moc::ORDER); }
+             let eval = evaluator.evaluate_sample(dt, Some(best_samples.upper_bound()));
+ 
+             debug!("[S] Starting from: {:?}", (dt, eval));
+@@ -75,6 +77,14 @@ pub fn search_placement_ref(cont: Rect, item: &Item, ref_pose: Option<(DTransfor
+     };
+     let container_sampler = UniformBBoxSampler::new(cont, item, cont);
+ 
++    #[cfg(feature = "measure")]
++    let moc_co = ref_pose.is_some() && !crate::moc::dang(crate::moc::DISRUPT);
++    #[cfg(feature = "measure")]
++    let moc_g = |s: &Option<(DTransformation, SampleEval)>| match s { Some((_, SampleEval::Clear { loss } | SampleEval::Collision { loss })) => f64::from(*loss), _ => f64::INFINITY };
++    #[cfg(feature = "measure")]
++    let moc_a = moc_g(&best_samples.best());
++    #[cfg(feature = "measure")]
++    if moc_co { crate::moc::vao(crate::moc::NEAR); }
+     //Perform the focussed sampling
+     if let Some(focussed_sampler) = focussed_sampler {
+         // Replace some random probes with in-place turns. Coordinate descent
+@@ -87,6 +97,8 @@ pub fn search_placement_ref(cont: Rect, item: &Item, ref_pose: Option<(DTransfor
+             for dt in focussed_sampler.turns_near(current).take(remaining) {
+                 let eval = evaluator.evaluate_sample(dt, Some(best_samples.upper_bound()));
+                 if super::opt() && repair && eval == (SampleEval::Clear { loss: 0.0 }) {
++                    #[cfg(feature = "measure")]
++                    if moc_co { crate::moc::doi([moc_a, 0., 0., 0., 0.]); crate::moc::dem(crate::moc::CLEARED, 1); }
+                     return (Some((dt, eval)), evaluator.n_evals());
+                 }
+                 best_samples.report(dt, eval);
+@@ -97,12 +109,18 @@ pub fn search_placement_ref(cont: Rect, item: &Item, ref_pose: Option<(DTransfor
+             let dt = focussed_sampler.sample(rng);
+             let eval = evaluator.evaluate_sample(dt, Some(best_samples.upper_bound()));
+             if super::opt() && repair && eval == (SampleEval::Clear { loss: 0.0 }) {
++                #[cfg(feature = "measure")]
++                if moc_co { crate::moc::doi([moc_a, 0., 0., 0., 0.]); crate::moc::dem(crate::moc::CLEARED, 1); }
+                 return (Some((dt, eval)), evaluator.n_evals());
+             }
+             best_samples.report(dt, eval);
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_b = moc_g(&best_samples.best());
++    #[cfg(feature = "measure")]
++    if moc_co { crate::moc::vao(crate::moc::ANYWHERE); }
+     //Perform the container-wide sampling
+     if let Some(container_sampler) = container_sampler {
+         let remaining = sample_config.n_container_samples;
+@@ -110,32 +128,48 @@ pub fn search_placement_ref(cont: Rect, item: &Item, ref_pose: Option<(DTransfor
+             let dt = container_sampler.sample(rng);
+             let eval = evaluator.evaluate_sample(dt, Some(best_samples.upper_bound()));
+             if super::opt() && repair && eval == (SampleEval::Clear { loss: 0.0 }) {
++                #[cfg(feature = "measure")]
++                if moc_co { crate::moc::doi([moc_a, moc_b, 0., 0., 0.]); crate::moc::dem(crate::moc::CLEARED, 1); }
+                 return (Some((dt, eval)), evaluator.n_evals());
+             }
+             best_samples.report(dt, eval);
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_c = moc_g(&best_samples.best());
++    #[cfg(feature = "measure")]
++    if moc_co { crate::moc::vao(crate::moc::COARSE); }
+     //Refine some of the best random samples to a local minimum in two steps:
+ 
+     //1. Do a first refinement of all 'best samples' using coordinate descent
+     for start in best_samples.samples.clone() {
+         if repair && start.1 == (SampleEval::Clear { loss: 0.0 }) {
++            #[cfg(feature = "measure")]
++            if moc_co { crate::moc::doi([moc_a, moc_b, moc_c, 0., 0.]); crate::moc::dem(crate::moc::CLEARED, 1); }
+             return (Some(start), evaluator.n_evals());
+         }
+         let descended = refine_coord_desc(start, &mut evaluator, prerefine_cd_config(item), rng);
+         if repair && descended.1 == (SampleEval::Clear { loss: 0.0 }) {
++            #[cfg(feature = "measure")]
++            if moc_co { crate::moc::doi([moc_a, moc_b, moc_c, 0., 0.]); crate::moc::dem(crate::moc::CLEARED, 1); }
+             return (Some(descended), evaluator.n_evals());
+         }
+         best_samples.report(descended.0, descended.1);
+     }
+ 
+ 
++    #[cfg(feature = "measure")]
++    let moc_d = moc_g(&best_samples.best());
++    #[cfg(feature = "measure")]
++    if moc_co { crate::moc::vao(crate::moc::FINE); }
+     //2. Take the best one and do an even finer coordinate descent refinement
+     let final_sample = best_samples.best().map(|s|
+         refine_coord_desc(s, &mut evaluator, final_refine_cd_config(item), rng)
+     );
+ 
++    #[cfg(feature = "measure")]
++    if moc_co { crate::moc::doi([moc_a, moc_b, moc_c, moc_d, moc_g(&final_sample)]); }
+     debug!("[S] {} samples evaluated, final: {:?}",evaluator.n_evals(),final_sample);
+     (final_sample, evaluator.n_evals())
+ }

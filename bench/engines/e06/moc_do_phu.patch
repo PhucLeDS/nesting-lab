@@ -1,0 +1,458 @@
+diff --git a/old/solver/src/contact/unlock.rs b/old/solver/src/contact/unlock.rs
+--- a/old/solver/src/contact/unlock.rs
++++ b/old/solver/src/contact/unlock.rs
+@@ -243,6 +243,8 @@ pub fn unlock(sep: &Separator, target: f32, deadline: Instant, fine: &mut Outlin
+ pub fn unlock_with_finish(
+     sep: &Separator, target: f32, deadline: Instant, finish: Instant, fine: &mut Outline,
+ ) -> Option<SPSolution> {
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong(sparrow::moc::PATCH);
+     let t = Instant::now();
+     let mut prob = SPProblem::new(sep.prob.instance().clone()).ok()?;
+     prob.change_strip_width(target).ok()?;
+diff --git a/old/solver/src/contact.rs b/old/solver/src/contact.rs
+--- a/old/solver/src/contact.rs
++++ b/old/solver/src/contact.rs
+@@ -408,6 +408,8 @@ fn strip_bodies(sep: &Separator) -> Vec<Body> {
+ fn project_strip(
+     sep: &mut Separator, target: f32, deadline: Instant, pass: Pass, fine: Option<&mut Outline>,
+ ) -> bool {
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong(sparrow::moc::PUSH);
+     let seam = pass == Pass::Seam;
+     let probe = pass == Pass::Probe;
+     let gradual = pass == Pass::Gradual;
+diff --git a/old/solver/src/engine/anytime.rs b/old/solver/src/engine/anytime.rs
+--- a/old/solver/src/engine/anytime.rs
++++ b/old/solver/src/engine/anytime.rs
+@@ -67,6 +67,10 @@ pub(crate) fn continue_search(
+         let warm = writer.lock.lock().unwrap().clone();
+         let target = current + 1;
+         let slice = method.window(&cfg, target.saturating_mul(problem.pieces_per_set()));
++        #[cfg(feature = "measure")]
++        let mut moc_r = sparrow::moc::dong("stage");
++        #[cfg(feature = "measure")]
++        moc_r.chu("ai", "old").chu("ten", format!("{method:?}")).so("bo", target);
+         let until = deadline.min(now + slice);
+         let mut next = EngineConfig { seed, ..cfg };
+         if method == Method::Free && (cfg.rot_rect || cfg.rot_step == 0.) {
+@@ -112,6 +116,8 @@ pub(crate) fn continue_search(
+             close=Some(a);
+         }
+         engine.fine.flush();
++        #[cfg(feature = "measure")]
++        moc_r.tho("duoc", matches!(result, Ok(Some(_))));
+         match result {
+             Ok(Some(sol)) => {
+                 let parts = crate::output::placed_from_solution(problem, engine.shift, &sol);
+diff --git a/old/solver/src/engine.rs b/old/solver/src/engine.rs
+--- a/old/solver/src/engine.rs
++++ b/old/solver/src/engine.rs
+@@ -822,6 +822,8 @@ impl Engine<'_> {
+ 
+     fn rows_fill(&mut self, mut n: usize, deadline: Instant, diversify: bool, incumbent: usize) -> Result<Option<Found>> {
+         let now = Instant::now();
++        #[cfg(feature = "measure")]
++        let _moc_l = sparrow::moc::trong(sparrow::moc::ROWS);
+         let sample_until = now + deadline.saturating_duration_since(now).mul_f64(0.52);
+         use crate::rows::Sampling;
+         let mut chosen = OnceLock::new();
+@@ -1652,6 +1654,8 @@ impl Engine<'_> {
+     }
+ 
+     fn choose_append(&mut self, incumbent: &SPSolution, order: &[usize], deadline: Instant) -> Result<Option<SPProblem>> {
++        #[cfg(feature = "measure")]
++        let _moc_l = sparrow::moc::trong(sparrow::moc::BUILD);
+         let Some(first) = self.append_one(incumbent, order, deadline)? else { return Ok(None) };
+         if self.cfg.append_choice == AppendChoice::Single || first.strip_width() <= self.target_width
+             || !order.windows(2).any(|pair| pair[0] != pair[1]) {
+@@ -1693,6 +1697,8 @@ impl Engine<'_> {
+         use sparrow::eval::sample_eval::SampleEvaluator;
+         use sparrow::sample::coord_descent::{refine_coord_desc, CDConfig};
+         use std::collections::HashMap;
++        #[cfg(feature = "measure")]
++        let _moc_l = sparrow::moc::trong(sparrow::moc::BUILD);
+         let mut masks = HashMap::new();
+         let mut rng = self.rng.clone();
+         let mut hits = 0;
+@@ -2170,6 +2176,8 @@ impl Engine<'_> {
+     fn lp_compact(
+         &mut self, sep: &mut Separator, lp: &crate::compact::LpConfig, deadline: Instant, cut: Cut,
+     ) -> bool {
++        #[cfg(feature = "measure")]
++        let _moc_l = sparrow::moc::trong(sparrow::moc::LP);
+         let seam = cut != Cut::Strip;
+         if self.cfg.rot_rect && sep.prob.strip_width() > self.target_width
+             && sep.prob.strip_width() < self.target_width * 1.04
+@@ -2232,6 +2240,8 @@ impl Engine<'_> {
+         &mut self, sep: &mut Separator, deadline: Instant, window: Option<std::time::Duration>,
+         cut: Cut, has_alternate: bool,
+     ) -> Option<SPSolution> {
++        #[cfg(feature = "measure")]
++        let _moc_c = sparrow::moc::trong(sparrow::moc::PLAN);
+         let row_cut = cut != Cut::Strip;
+         let mut consecutive = 0;
+         let mut capped_shortfall = 0.0;
+@@ -2592,6 +2602,10 @@ impl Engine<'_> {
+             let small = row_cut && fresh && (step < self.cfg.step_min
+                 || (w_next == self.target_width && w_feas - w_next <= self.cfg.step_min * w_feas))
+                 && sep.ct.get_total_loss() > 0.0;
++            #[cfg(feature = "measure")]
++            let mut moc_t = sparrow::moc::thu("old", if row_cut { "rows" } else { "strip" }, w_next);
++            #[cfg(feature = "measure")]
++            moc_t.so("bo", n_here);
+             let (mut sol, ct) = if small && crate::contact::probe(
+                 sep, w_next, stop.min(t_sep + std::time::Duration::from_secs_f64(
+                     0.35 * self.cfg.sep_cap_min,
+@@ -2659,6 +2673,8 @@ impl Engine<'_> {
+                 sep.separate(&capped, &mut listener)
+             };
+             let mut loss = ct.get_total_loss();
++            #[cfg(feature = "measure")]
++            { moc_t.tho("duoc", loss == 0.0).so("con_chong", loss); drop(moc_t); }
+             // Single-piece separation can leave a few blocked contacts.
+             // Try resolving them by a simultaneous rigid motion before
+             // reverting the whole cut. Rebuild the tracker to verify it.
+@@ -2782,10 +2798,14 @@ impl Engine<'_> {
+                     && width < self.target_width * 1.008 && width > self.target_width + 2.0
+                     && last_pressure >= width && last_pressure - width < self.cfg.step_min * width;
+                 if !skip_pressure && let Some(lp) = self.cfg.lp.filter(|l| l.after_feasible) {
++                    #[cfg(feature = "measure")]
++                    let mut moc_g = sparrow::moc::dong("lp");
+                     if self.lp_compact(sep, &lp, deadline, cut) {
+                         last_feasible = sep.prob.save();
+                     }
+                     last_pressure = last_feasible.strip_width();
++                    #[cfg(feature = "measure")]
++                    { moc_g.chu("ai", "old").so("bo", n_here).so("dai0", width).so("dai1", last_pressure); drop(moc_g); }
+                     // After the LP the previously open pockets can have
+                     // moved. Explore them before a fine cut hardens the
+                     // contact chain, but only once for this arrangement.
+@@ -3191,7 +3211,13 @@ impl Engine<'_> {
+                 } else {
+                     // The new failed layout and the best earlier layout at this width.
+                     let other = usize::from(added == 0);
++                    #[cfg(feature = "measure")]
++                    let mut moc_f = sparrow::moc::dong("fuse");
++                    #[cfg(feature = "measure")]
++                    sparrow::moc::vao(sparrow::moc::FUSE);
+                     let result = sep.fuse_pool_parents([&pool[added].0, &pool[other].0], &|| Instant::now() >= deadline);
++                    #[cfg(feature = "measure")]
++                    { moc_f.chu("ai", "old").tho("co", result.is_some()).tho("hon", result.is_some_and(|(b, m)| m < b)); drop(moc_f); sparrow::moc::vao(sparrow::moc::PLAN); }
+                     (if result.is_some() { "evaluated" } else { "incompatible" }, result)
+                 };
+                 if self.cfg.pool_fusion == FusionMode::Probe {
+@@ -3220,8 +3246,16 @@ impl Engine<'_> {
+             }
+             from_adoption = false;
+             let chosen = pool[pick].0.clone();
++            #[cfg(feature = "measure")]
++            sparrow::moc::vao(sparrow::moc::RESTORE);
+             sep.rollback(&chosen, None);
++            #[cfg(feature = "measure")]
++            sparrow::moc::vao(sparrow::moc::DISRUPT);
++            #[cfg(feature = "measure")]
++            sparrow::moc::dem(sparrow::moc::SWAPS, 1);
+             disrupt_solution(sep, 0.75);
++            #[cfg(feature = "measure")]
++            sparrow::moc::vao(sparrow::moc::PLAN);
+         }
+     }
+ 
+diff --git a/old/solver/src/main.rs b/old/solver/src/main.rs
+--- a/old/solver/src/main.rs
++++ b/old/solver/src/main.rs
+@@ -326,6 +326,8 @@ impl Writer<'_> {
+             return false;
+         }
+         BEST_N.store(ex.n, Ordering::SeqCst);
++        #[cfg(feature = "measure")]
++        sparrow::moc::x("best", &format!(",\"ai\":\"old\",\"bo\":{},\"cach\":\"{mode}\"", ex.n));
+         // A reduced export does not necessarily correspond to the
+         // original slice. Rebuild from scratch in that case.
+         *warm = (ex.dropped == 0).then(|| Arc::from(placed));
+@@ -430,10 +432,20 @@ fn run_engine(
+     };
+     // The first stack and incremental fill are independent. The
+     // writer keeps the larger count when the two routes differ.
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("rows", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::ROWS);
+     if let Some(first) = engine.first_rows(deadline)? {
+         emit(&first);
+     }
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("fill", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::BUILD);
+     let greedy = engine.greedy_fill(deadline, emit)?;
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("fill_end", "nest");
+     let mut start = if greedy.n > 0 { engine.greedy_global(greedy, deadline, emit)? } else { greedy };
+     if let Some((placed, n)) = warm {
+         if n > start.n {
+@@ -447,7 +459,13 @@ fn run_engine(
+         }
+     }
+     // grow also from n = 0: the greedy sampler can miss the few rotations at which a large set fits
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("grow", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::PLAN);
+     let result = engine.grow(start, deadline, emit);
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("grow_end", "nest");
+     engine.fine.flush();
+     result?;
+     Ok(engine.close)
+@@ -493,6 +511,10 @@ fn main() -> Result<()> {
+     let hard_stop = Duration::from_secs_f64((args.time_limit - 0.3).max(0.2));
+     std::thread::spawn(move || {
+         std::thread::sleep(hard_stop.saturating_sub(start.elapsed()));
++        #[cfg(feature = "measure")]
++        sparrow::moc::mark("hard_stop", "nest");
++        #[cfg(feature = "measure")]
++        sparrow::moc::xa();
+         println!("RESULT n={} time={:.3} watchdog=1", BEST_N.load(Ordering::SeqCst), start.elapsed().as_secs_f64());
+         let _ = std::io::stdout().flush();
+         std::process::exit(0);
+@@ -500,7 +522,17 @@ fn main() -> Result<()> {
+     // Soft deadline for the search loops.
+     let deadline = start + Duration::from_secs_f64((args.time_limit - 1.5).max(0.1));
+ 
++    #[cfg(feature = "measure")]
++    sparrow::moc::toi_da_thu(300);
++    #[cfg(feature = "measure")]
++    sparrow::moc::nhip_ghi(1_000_000_000);
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong_loi("old", sparrow::moc::SETUP);
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("setup", "nest");
+     let problem = Problem::load(&args.input)?;
++    #[cfg(feature = "measure")]
++    sparrow::moc::x("run", &format!(",\"ai\":\"old\",\"seed\":{},\"xin_s\":{:.2},\"luong_xin\":{},\"manh_mot_bo\":{},\"tran\":{},\"avx2\":{}", args.seed, args.time_limit, args.threads, problem.pieces_per_set(), problem.area_upper_bound(), cfg!(target_feature = "avx2")));
+     let writer = Writer { problem: &problem, args: &args, start, lock: Mutex::new(None) };
+     output::write_atomic(&args.output, &output::empty_solution(&writer.meta(0, "empty")))?;
+     if let Some(t) = problem.types.iter().find(|t| !t.fits_sheet(problem.length, problem.width)) {
+@@ -628,7 +660,15 @@ fn main() -> Result<()> {
+     }
+     // All first-pass workers have joined, including any tile or
+     // portfolio workers. Reuse the same two-thread allocation sequentially.
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("again", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::PLAN);
+     engine::continue_search(&writer, cfg, deadline, close)?;
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("done", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::xa();
+     println!("RESULT n={} time={:.3}", BEST_N.load(Ordering::SeqCst), start.elapsed().as_secs_f64());
+     Ok(())
+ }
+diff --git a/old/solver/vendor/sparrow/src/eval/sep_evaluator.rs b/old/solver/vendor/sparrow/src/eval/sep_evaluator.rs
+--- a/old/solver/vendor/sparrow/src/eval/sep_evaluator.rs
++++ b/old/solver/vendor/sparrow/src/eval/sep_evaluator.rs
+@@ -113,6 +113,8 @@ impl<'a> SampleEvaluator for SeparationEvaluator<'a> {
+             &mut should_stop,
+         );
+ 
++        #[cfg(feature = "measure")]
++        if stopped_during_surrogate_check { crate::moc::gia(true); }
+         match stopped_during_surrogate_check {
+             true => SampleEval::Invalid,
+             false => {
+@@ -123,6 +125,8 @@ impl<'a> SampleEvaluator for SeparationEvaluator<'a> {
+                     &mut should_stop,
+                 );
+ 
++                #[cfg(feature = "measure")]
++                crate::moc::gia(stopped_during_precise_check);
+                 match stopped_during_precise_check {
+                     true => SampleEval::Invalid,
+                     false if self.collector.len() == n_ignored_hazards => {
+diff --git a/old/solver/vendor/sparrow/src/lib.rs b/old/solver/vendor/sparrow/src/lib.rs
+--- a/old/solver/vendor/sparrow/src/lib.rs
++++ b/old/solver/vendor/sparrow/src/lib.rs
+@@ -6,6 +6,8 @@ use jagua_rs::Instant;
+ use numfmt::{Formatter, Precision, Scales};
+ use std::sync::LazyLock;
+ 
++#[cfg(feature = "measure")]
++pub mod moc;
+ pub mod optimizer;
+ pub mod quantify;
+ pub mod sample;
+diff --git a/old/solver/vendor/sparrow/src/optimizer/separator.rs b/old/solver/vendor/sparrow/src/optimizer/separator.rs
+--- a/old/solver/vendor/sparrow/src/optimizer/separator.rs
++++ b/old/solver/vendor/sparrow/src/optimizer/separator.rs
+@@ -87,6 +87,8 @@ impl Separator {
+ 
+     /// Algorithm 9 from https://doi.org/10.48550/arXiv.2509.13329
+     pub fn separate(&mut self, term: &impl Terminator, sol_listener: &mut impl SolutionListener) -> (SPSolution, CTSnapshot) {
++        #[cfg(feature = "measure")]
++        let _moc_s = crate::moc::trong(crate::moc::PLAN);
+         let prior_attempts = self.fusion_catalog_attempts;
+         let prior_skips = self.fusion_memory_skips;
+         let mut min_loss_sol = (self.prob.save(), self.ct.save());
+@@ -115,7 +117,11 @@ impl Separator {
+                     break 'outer;
+                 }
+                 let (loss_before, w_loss_before) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
++                #[cfg(feature = "measure")]
++                crate::moc::dem(crate::moc::ROUNDS, 1);
+                 sep_stats += self.move_items_multi(term);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 let (loss, w_loss) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
+ 
+                 debug!("[SEP] [s:{n_strikes},i:{n_iter}] ( ) l: {} -> {}, wl: {} -> {}, (min l: {})", FMT().fmt2(loss_before), FMT().fmt2(loss), FMT().fmt2(w_loss_before), FMT().fmt2(w_loss), FMT().fmt2(min_loss));
+@@ -144,7 +150,11 @@ impl Separator {
+ 
+                 sol_listener.report_separation_progress(progress(n_iter + 1, min_loss));
+                 // Update the GLS weights
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::REWEIGH);
+                 self.ct.update_weights();
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 n_iter += 1;
+             }
+ 
+@@ -155,7 +165,11 @@ impl Separator {
+                 // Substantial improvement, reset strike counter
+                 n_strikes = 0;
+             }
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::RESTORE);
+             self.rollback(&min_loss_sol.0, Some(&min_loss_sol.1));
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::PLAN);
+         }
+         let secs = start.elapsed().as_secs_f32();
+         if self.config.fusion != FusionMode::Off && self.fusion_catalog_attempts != prior_attempts {
+@@ -186,14 +200,20 @@ impl Separator {
+ 
+     /// Algorithm 10 from https://doi.org/10.48550/arXiv.2509.13329
+     fn move_items_multi(&mut self, term: &impl Terminator) -> SepStats {
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::SYNC);
+         let master_sol = self.prob.save();
+         #[cfg(feature = "loss-cut")]
+         let colliding = self.ct.colliding_keys(self.prob.layout());
+ 
+         // Define the parallel execution closure
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::CHO);
+         let mut separate_multi = || -> SepStats {
+             self.workers.par_iter_mut().map(|worker| {
+                 // Sync the workers with the master
++                #[cfg(feature = "measure")]
++                let _moc_l = crate::moc::trong_loi("old", crate::moc::SYNC);
+                 worker.load(&master_sol, &self.ct);
+                 // Let all of them run `move_items` with unique random orderings in which the items are moved
+                 #[cfg(feature = "loss-cut")]
+@@ -209,9 +229,13 @@ impl Separator {
+             None => separate_multi(),
+         };
+ 
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::SYNC);
+         debug!("[MOD] optimizers w_o's: {:?}",self.workers.iter().map(|opt| opt.ct.get_total_weighted_loss()).collect_vec());
+ 
+         if self.config.fusion != FusionMode::Off {
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::FUSE);
+             super::fusion::select(self, &|| term.kill());
+             return sep_report;
+         }
+diff --git a/old/solver/vendor/sparrow/src/optimizer/worker.rs b/old/solver/vendor/sparrow/src/optimizer/worker.rs
+--- a/old/solver/vendor/sparrow/src/optimizer/worker.rs
++++ b/old/solver/vendor/sparrow/src/optimizer/worker.rs
+@@ -42,6 +42,8 @@ impl SeparatorWorker {
+     }
+ 
+     pub(super) fn move_candidates(&mut self, mut candidates: Vec<PItemKey>) -> SepStats {
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::ROUND);
+         candidates.shuffle(&mut self.rng);
+         let mut total_moves = 0;
+         let mut total_evals = 0;
+@@ -53,6 +55,8 @@ impl SeparatorWorker {
+                 let item = self.prob.layout().placed_items()[pk].item();
+ 
+                 // Create an 'evaluator' to perform collision detection and collision quantification of the samples during the search
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ORDER);
+                 let evaluator = SeparationEvaluator::new(self.prob.layout(), item, pk, &self.ct);
+ 
+                 // Perform the search for a better position for the item
+@@ -62,7 +66,11 @@ impl SeparatorWorker {
+                 let (new_dt, _eval) = best_sample.expect("search_placement should always return a sample");
+ 
+                 // Move the item to the new position
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLACE);
+                 self.move_item(pk, new_dt);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ROUND);
+                 total_moves += 1;
+                 total_evals += n_evals;
+             }
+diff --git a/old/solver/vendor/sparrow/src/sample/search.rs b/old/solver/vendor/sparrow/src/sample/search.rs
+--- a/old/solver/vendor/sparrow/src/sample/search.rs
++++ b/old/solver/vendor/sparrow/src/sample/search.rs
+@@ -40,6 +40,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+     };
+     let container_sampler = UniformBBoxSampler::new(l.container().outer_cd().bbox(), item, l.container().outer_cd().bbox());
+ 
++    #[cfg(feature = "measure")]
++    let moc_a = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::NEAR); }
+     //Perform the focussed sampling
+     if let Some(focussed_sampler) = focussed_sampler {
+         for _ in 0..sample_config.n_focussed_samples {
+@@ -49,6 +53,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_b = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::ANYWHERE); }
+     //Perform the container-wide sampling
+     if let Some(container_sampler) = container_sampler {
+         for _ in 0..sample_config.n_container_samples {
+@@ -58,6 +66,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_c = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::COARSE); }
+     //Refine some of the best random samples to a local minimum in two steps:
+ 
+     //1. Do a first refinement of all 'best samples' using coordinate descent
+@@ -67,11 +79,19 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+     }
+ 
+ 
++    #[cfg(feature = "measure")]
++    let moc_d = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::FINE); }
+     //2. Take the best one and do an even finer coordinate descent refinement
+     let final_sample = best_samples.best().map(|s|
+         refine_coord_desc(s, &mut evaluator, final_refine_cd_config(item), rng)
+     );
+ 
++    #[cfg(feature = "measure")]
++    let moc_g = |s: &Option<(DTransformation, SampleEval)>| match s { Some((_, SampleEval::Clear { loss } | SampleEval::Collision { loss })) => f64::from(*loss), _ => f64::INFINITY };
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::doi([&moc_a, &moc_b, &moc_c, &moc_d, &final_sample].map(moc_g)); }
+     debug!("[S] {} samples evaluated, final: {:?}",evaluator.n_evals(),final_sample);
+     (final_sample, evaluator.n_evals())
+ }

@@ -1,0 +1,3 @@
+# Đúng cấu hình của engine khi chạy ở máy chủ.
+OMP_NUM_THREADS=2
+OPENBLAS_NUM_THREADS=1

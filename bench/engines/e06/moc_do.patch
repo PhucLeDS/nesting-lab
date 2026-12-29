@@ -1,0 +1,937 @@
+diff --git a/b911_nfp2/cutting/pool100.py b/b911_nfp2/cutting/pool100.py
+--- a/b911_nfp2/cutting/pool100.py
++++ b/b911_nfp2/cutting/pool100.py
+@@ -6,6 +6,7 @@ from itertools import combinations_with_replacement
+ from threading import Lock,Event
+ from queue import SimpleQueue,Empty
+ from time import monotonic as clock
++import moc_do  # measure
+ import os,math,random,subprocess,orjson,time
+ from . import master
+ from .column_source import ColumnSource
+@@ -268,7 +269,9 @@ class Search:
+                 else:style=rng.choice((64,16,17))
+                 budget=min(.155,self.end-clock())
+                 if budget<.004:break
++                moc_b = moc_do.dong("build", lan=lane, bo=sum(mix), phoi=list(mix), kieu=style, tu=poses is not None, xin_s=round(budget, 3))  # measure
+                 q=engine.search(items,rng.getrandbits(63),style,54 if lane%2 else 62,budget,poses)
++                moc_b.xong(dai1=length(o, items, q) if q else None)  # measure
+                 tried[mix]+=1
+                 stats['searches']+=1
+                 if q:self.inbox.put((lane,mix,q,clock()-now))
+@@ -285,12 +288,14 @@ class Search:
+             try:job=self.boxes[lane].get(timeout=.022)
+             except Empty:continue
+             mix,initial,seconds=job
++            moc_n = moc_do.nest("b911", lan=lane, bo=sum(mix), phoi=list(mix), xin_s=round(seconds, 2), kieu="tiep")  # measure
+             self.claim.begin(lane,mix)
+             start=clock()
+             child=None
+             try:
+                 items=self.o.items(mix)
+                 L=length(self.o,items,initial)
++                moc_n.them(dai0=L)  # measure
+                 budget=min(self.end-start-.08,seconds)
+                 if budget<.10:continue
+                 stats['compressions']+=1
+@@ -323,7 +328,10 @@ class Search:
+                     if geometry is None:geometry=Cells(self.o)
+                     available=min(self.end,start+budget)-clock()
+                     if available>.06:
++                        moc_l = moc_do.dong("lp", ai="b911", lan=lane, bo=sum(mix), dai0=L, xin_s=round(available, 3))  # measure
+                         trial,meta=search(self.o,items,keep,available,rng.getrandbits(63),mode='force',geometry=geometry)
++                        moc_l.xong(dai1=length(self.o, items, trial), ep_mm=meta.get('base_mm'), doi_cho_mm=meta.get('after_mm'), dem=meta.get('counts'))  # measure
++                        moc_n.them(dai_lp=length(self.o, items, trial))  # measure
+                         stats['lp_calls']+=1
+                         if length(self.o,items,trial)<L-1.e-6:
+                             stats['lp_wins']+=1
+@@ -337,15 +345,18 @@ class Search:
+                     if not child.stdin.closed:child.stdin.close()
+                     if child.returncode>0:stats['strip_errors']+=1
+                 stats['occupied_s']+=clock()-start
++                moc_n.xong(dai1=locals().get("L"))  # measure
+                 self.claim.release(lane,mix)
+ 
+     def worker(self,lane):
+         os.sched_setaffinity(0,{self.cpus[lane]})
+         start=time.thread_time()
++        moc_w = moc_do.dong("lane", ai="b911", lan=lane, lam="nfp" if lane in NFP else "nen" if lane in COMPRESS else "dung")  # measure
+         if lane in NFP:small.run(self,lane)
+         elif lane in COMPRESS:self.compress(lane)
+         else:self.maker(lane)
+         self.logs[lane]['thread_s']=time.thread_time()-start
++        moc_w.xong(dem=dict(self.logs[lane]))  # measure
+ 
+     def challenger(self,ranked,active):
+         # Price the upside of an untested marker in a counterfactual integer
+@@ -452,7 +463,9 @@ class Search:
+         for m,(L,q,src) in f.rows.items():
+             if L<costs.get(m,math.inf):costs[m]=L
+         start=clock()
++        moc_p = moc_do.dong("viec", ten="price", ai="b911", so=len(costs))  # measure
+         plan,prices=master.optimize(p.target,costs,min(.06,self.s.left()*.16),p.warm)
++        moc_p.xong(co=plan is not None)  # measure
+         stats['master_time']+=clock()-start
+         stats['master_calls']+=1
+         self.s.stats['master']+=1
+@@ -476,6 +489,7 @@ class Search:
+         if ready:p.plan_set.add(plan)
+         if p.touched or (ready and plan!=p.warm):
+             p.refresh()
++            moc_do.plan("b911", master.cost(p.warm, p.lengths), None, [[sum(m), h] for m, h in p.warm])  # measure
+             stats['gain_m2']+=(before-master.cost(p.warm,p.lengths))*self.o.width/1.e6
+         stats['check_time']+=clock()-start
+         f.sync()
+@@ -498,6 +512,7 @@ class Search:
+             self.snapshot()
+             with ThreadPoolExecutor(max_workers=len(self.cpus)-1,thread_name_prefix='planner') as pool:
+                 try:
++                    moc_do.mark("workers", "nest")  # measure
+                     future=[pool.submit(self.worker,i) for i in range(len(self.cpus)-1)]
+                     next_snapshot=next_master=0.
+                     changed=False
+@@ -509,6 +524,7 @@ class Search:
+                             except Empty:break
+                             L=length(self.o,self.o.items(m),q)
+                             if L>=self.seen.get(m,math.inf)-1.e-6:continue
++                            moc_do.x("so_do", ai="b911", lan=lane, id="-".join(map(str, m)), bo=sum(m), dai=L, cu=self.seen.get(m))  # measure
+                             self.seen[m]=L
+                             self.front.insert(m,q,lane,cost)
+                             changed=True
+diff --git a/b911_nfp2/cutting/small.py b/b911_nfp2/cutting/small.py
+--- a/b911_nfp2/cutting/small.py
++++ b/b911_nfp2/cutting/small.py
+@@ -1,4 +1,5 @@
+ """One lane nesting few-set markers with the NFP core, kept alive for the whole order."""
++import moc_do  # measure
+ import math,os,select,subprocess
+ from itertools import product
+ from time import monotonic as clock
+@@ -81,7 +82,9 @@ def run(s,lane):
+                 budget=min(1.5+.045*mixes[m],s.end-t-.12)
+                 if budget<.4:return
+                 items=o.items(m)
++                moc_n = moc_do.nest("nfp", lan=lane, bo=sum(m), phoi=list(m), xin_s=round(budget, 2), kieu="tiep" if m in best else "moi", dai0=best.get(m))  # measure
+                 q=core.nest(m,items,budget)
++                moc_n.xong(dai1=max(x + o.shapes[it.shape].width for it, (x, y, a) in zip(items, q)) if q else None)  # measure
+                 runs[m]=runs.get(m,0)+1;stats['nfp_jobs']+=1
+                 if q:
+                     L=max(x+o.shapes[it.shape].width for it,(x,y,a) in zip(items,q))
+diff --git a/b911_nfp2/solver/finals/nest.cpp b/b911_nfp2/solver/finals/nest.cpp
+--- a/b911_nfp2/solver/finals/nest.cpp
++++ b/b911_nfp2/solver/finals/nest.cpp
+@@ -21,6 +21,7 @@
+ #include <string>
+ #include <thread>
+ #include <vector>
++#include "moc.hpp" // measure
+ using namespace std;
+ using Clock = chrono::steady_clock;
+ static Clock::time_point T0 = Clock::now();
+@@ -457,6 +458,7 @@ struct Layout {
+     }
+     int nCont = NC, nFoc = NF;
+     bool moveItem(int i) {
++        MOC_TRONG(ORDER); // measure
+         float cur = eval(i, x[i], y[i], r[i], 1e30f);
+         if (cur <= 0) return false;
+         const int K = KB; Cand best[16]; int nb = 0; const Shape& s = S[t[i]]; bool flip = (*items)[i].flip();
+@@ -470,20 +472,30 @@ struct Layout {
+         };
+         push({x[i], y[i], cur, r[i]});
+         auto bnd = [&] { return nb == K ? best[K - 1].e : 1e30f; };
++        MOC_LAM(const double moc_a = best[0].e;); // measure
++        MOC_VAO(ANYWHERE); // measure
+         double lx = dw[i], hx = L - dw[i], ly = dh[i], hy = W - dh[i];
+         for (int k = 0; k < nCont; k++) {
+             double px = rng.u(lx, max(lx, hx)), py = rng.u(ly, max(ly, hy)); int rr = flip ? int(rng.next() >> 20 & 1) : r[i];
+             clampPos(i, px, py); float e = eval(i, px, py, rr, bnd()); if (e < bnd()) push({px, py, e, rr});
+         }
++        MOC_LAM(const double moc_k = best[0].e;); // measure
++        MOC_VAO(NEAR); // measure
+         for (int k = 0; k < nFoc; k++) {
+             double sc = s.minDim * (k & 1 ? 0.12 : 0.5);
+             double px = x[i] + rng.gauss() * sc, py = y[i] + rng.gauss() * sc; int rr = flip && (k & 3) == 3 ? 1 - r[i] : r[i];
+             clampPos(i, px, py); float e = eval(i, px, py, rr, bnd()); if (e < bnd()) push({px, py, e, rr});
+         }
++        MOC_LAM(const double moc_b = best[0].e;); // measure
++        MOC_VAO(COARSE); // measure
+         for (int k = 0; k < nb; k++) descend(i, best[k], (float)s.minDim * 0.25f, (float)s.minDim * 0.02f);
+         Cand b = best[0];  // always a real, in-bounds candidate (the current position is one of them)
+         for (int k = 1; k < nb; k++) if (best[k].e < b.e) b = best[k];
++        MOC_LAM(const double moc_c = b.e;); // measure
++        MOC_VAO(FINE); // measure
+         descend(i, b, (float)s.minDim * 0.01f, (float)MNS);
++        MOC_DOI(moc_a, moc_a - (moc_k - moc_b), moc_b, moc_c, b.e); // measure
++        MOC_VAO(PLACE); // measure
+         if (!(b.e < cur)) return false;
+         x[i] = b.x; y[i] = b.y; r[i] = (uint8_t)b.r; clampPos(i, x[i], y[i]); sync(i); refreshRow(i);
+         return true;
+@@ -503,6 +515,7 @@ struct Layout {
+     // Simultaneous separation: push overlapping pairs apart along exact NFP normals (contact solver)
+     vector<pair<int, int>> prs;
+     bool relax(int sweeps, float maxD) {
++        MOC_TRONG(PUSH); // measure
+         vector<double> x0(x), y0(y);
+         for (int s = 0; s < sweeps; s++) {
+             if (s % 20 == 0) {
+@@ -535,6 +548,8 @@ struct Layout {
+     // Acceptance test, all in double and independent of the NFP fields: fabric bounds + clearance >= CLEAR
+     // between every pair of convex parts (separating axis, exact distance when the axis test is not enough).
+     bool verify() const {
++        MOC_TRONG(REAL_EDGES); // measure
++        MOC_DEM(REAL_CHECKS, 1); // measure
+         for (int i = 0; i < n; i++) if (!inside(i)) { REJ++; return false; }
+         auto sep = [](const Poly& p, const Poly& q, P o) {  // max over edges of p of the distance to q+o
+             double best = -1e18;
+@@ -571,12 +586,15 @@ struct Layout {
+     void resetW() { fill(Wt.begin(), Wt.end(), 1.f); }
+ 
+     bool separate(int maxStrikes, int maxNoImp, Sol& mn) {
++        MOC_TRONG(MEASURE_ALL); // measure
+         resetW(); refreshAll(); double cur = total(); save(mn); mn.loss = cur;
+         if (cur == 0) return true;
+         vector<int> ord(n); int strikes = 0;
+         while (strikes < maxStrikes) {
+             int noimp = 0; double start = mn.loss;
+             while (noimp < maxNoImp) {
++                MOC_VAO(ROUND); // measure
++                MOC_DEM(ROUNDS, 1); // measure
+                 ord.clear(); for (int i : mov) if (rowLoss(i) > 0) ord.push_back(i);
+                 for (size_t k = ord.size(); k > 1; k--) swap(ord[k - 1], ord[rng.i((int)k)]);
+                 for (int i : ord) { if (stop()) break; if (rowLoss(i) > 0) moveItem(i); }  // big markers: a pass can take seconds
+@@ -587,20 +605,24 @@ struct Layout {
+                 if (RLX && mx < 4.f && relax(120, mx)) { RELOK++; return true; }
+                 if (cur < mn.loss) { if (cur < 0.98 * mn.loss) noimp = 0; else noimp++; save(mn); mn.loss = cur; }
+                 else noimp++;
++                MOC_VAO(REWEIGH); // measure
+                 updateWeights();
+                 if (stop()) return false;
+             }
+             if (mn.loss < 0.98 * start) strikes = 0; else strikes++;
++            MOC_VAO(RESTORE); // measure
+             Sol k = mn; load(k); updateWeights();
+         }
+         return false;
+     }
+     void shrinkTo(double nl) {
++        MOC_TRONG(SETUP); // measure
+         double d = L - nl, sp = rng.u(0, L); L = nl;
+         for (int i : mov) { if (x[i] > sp) x[i] -= d; clampPos(i, x[i], y[i]); }
+     }
+     void disrupt() {
+         // swap two distinct large pieces and carry along whatever sits inside the vacated area
++        MOC_TRONG(DISRUPT); // measure
+         vector<int> id(mov); int nm = (int)id.size(); if (nm < 2) return;
+         sort(id.begin(), id.end(), [&](int a, int b) { return S[t[a]].area > S[t[b]].area; });
+         double tot = 0, c = 0; for (int i : mov) tot += S[t[i]].area;
+@@ -630,8 +652,10 @@ struct Marker {
+ };
+ 
+ static void explore(Marker& M, int g, uint64_t seed, double deadline, Sol& out) {
++    MOC_TRONG_LOI("nfp", PLAN); // measure
+     auto publish = [&](const Sol& s) { M.offer(s); lock_guard<mutex> k(M.mu); if (s.L < M.grp[g].L) M.grp[g] = s; };
+     Layout l(M.items, seed); l.deadline = deadline; if (M.firstOnly) l.halt = &M.found;
++    MOC_LAM(struct MocGia { Layout& l; ~MocGia() { MOC_GIA_N(l.evals); } } moc_gia{l};); // measure
+     for (int i : l.mov) if (M.items[i].flip()) l.r[i] = uint8_t(l.rng.next() >> 20 & 1);
+     double dens = 0.80; Sol inf; bool resume;
+     { lock_guard<mutex> k(M.mu); resume = M.grp[g].L < 1e17; if (resume) out = M.grp[g]; }
+@@ -658,7 +682,12 @@ static void explore(Marker& M, int g, uint64_t seed, double deadline, Sol& out)
+         if (nl >= out.L - 1e-3) break;
+         l.shrinkTo(nl); pool.clear();
+         while (!l.stop()) {
++            MOC_THU(moc_t, "nfp", "explore", l.L - EDGE); // measure
++            MOC_THO(moc_t, "duoc", "true"); // measure
+             if (l.separate(STR, step > 0.004 ? 60 : NOIMP, inf) && l.verify()) { l.L = l.extent(); l.save(out); publish(out); break; }
++            MOC_THO(moc_t, "duoc", "false"); // measure
++            MOC_SO(moc_t, "con_chong", inf.loss); // measure
++            MOC_XONG(moc_t); // measure
+             if (l.stop()) break;
+             if (step > STEP * 2.1) { step *= 0.5; l.load(out); l.shrinkTo(out.L * (1 - step)); continue; }
+             { lock_guard<mutex> k(M.mu); if (M.grp[g].L < out.L * (1 - ADOPT)) { out = M.grp[g]; l.load(out); break; } }
+@@ -670,7 +699,9 @@ static void explore(Marker& M, int g, uint64_t seed, double deadline, Sol& out)
+     }
+ }
+ static void compress(Marker& M, uint64_t seed, double t0, double deadline, Sol s, bool share) {
++    MOC_TRONG_LOI("nfp", PLAN); // measure
+     Layout l(M.items, seed); l.deadline = deadline; Sol inf; int fails = 0;
++    MOC_LAM(struct MocGia { Layout& l; ~MocGia() { MOC_GIA_N(l.evals); } } moc_gia{l};); // measure
+     l.load(s);
+     while (!l.stop()) {
+         double f = (now() - t0) / max(1e-9, deadline - t0), step = 0.0008 * pow(0.02, f);
+@@ -679,8 +710,12 @@ static void compress(Marker& M, uint64_t seed, double t0, double deadline, Sol s
+         if (nl >= s.L - 1e-4) break;
+         l.shrinkTo(nl); l.refreshAll();
+         float mx = 0; for (float d : l.D) mx = max(mx, d);
++        MOC_THU(moc_t, "nfp", "compress", l.L - EDGE); // measure
+         bool ok = l.relax(400, max(mx, 1.f)) && l.verify();
++        MOC_THO(moc_t, "push", ok ? "true" : "false"); // measure
+         if (!ok) { l.load(s); l.shrinkTo(nl); if (fails > 6 && l.rng.i(3) == 0) l.disrupt(); ok = l.separate(3, 60, inf) && l.verify(); }
++        MOC_THO(moc_t, "duoc", ok ? "true" : "false"); // measure
++        MOC_XONG(moc_t); // measure
+         if (ok) { l.L = l.extent(); if (l.L < s.L) { l.save(s); M.offer(s); } fails = 0; } else fails++;
+     }
+ }
+@@ -695,6 +730,8 @@ template <class Fn> static void par(int th, Fn fn) {
+ //   FEAS sec n id* -> "id L|-1 seconds" per marker | NEST sec n id* -> "id L|-1" per marker | RACE sec np (k (id plies)*)* -> OK
+ //   GET id -> "n L" + n lines "type set rot tx ty" | QUIT
+ int main() {
++    MOC_TRONG_LOI("nfp", SETUP); // measure
++    MOC_MARK("setup", "nest"); // measure
+     istream& in = cin; string mode; int threads; uint64_t seed; double exploreFrac, simp, table;
+     in >> W >> mode >> threads >> seed >> exploreFrac >> simp >> table >> NT;
+     if (table > 0) LMAX = table + EDGE;
+@@ -722,12 +759,18 @@ int main() {
+         for (int b = 0; b < NT; b++) if (has[b]) for (int a = 0; a <= b; a++) if (has[a])
+             for (int r = 0; r < 2; r++) if ((r == 0 || mode != "all_one_way") && !built[fid(a, b, r)]) { built[fid(a, b, r)] = 1; jobs.push_back({a, b, r}); }
+         atomic<int> nj{0};
++        MOC_LAM(const double moc_t0 = moc::gio();); // measure
++        MOC_VAO(NFP); // measure
+         par(threads, [&](int) { for (int j; (j = nj++) < (int)jobs.size();) buildField(S[jobs[j][0]], S[jobs[j][1]], jobs[j][2], F[fid(jobs[j][0], jobs[j][1], jobs[j][2])]); });
++        MOC_X("tables", ",\"bang\":" + to_string(jobs.size()) + ",\"ms\":" + moc::so(moc::gio() - moc_t0, "%.1f")); // measure
++        MOC_VAO(CHO); // measure
+     };
+     size_t mem = 0; for (auto& f : F) mem += f.cell.size() * 4 + f.pool.size() * 4;
+     size_t vs = 0, ps = 0; for (auto& s : S) vs += s.v.size(), ps += s.parts.size();
+     fprintf(stderr, "nfp %.2fs, %zu fields, %.0f MB, avg verts %.1f parts %.1f\n", now(), jobs.size(), mem / 1e6, double(vs) / NT, double(ps) / NT);
+ 
++    MOC_X("run", ",\"ai\":\"nfp\",\"luong_xin\":" + to_string(threads)); // measure
++    MOC_MARK("ready", "nest"); // measure
+     printf("READY\n"); fflush(stdout);
+     map<int, Marker> ms;
+     struct Plan { vector<pair<int, int>> mk; double fabric = 0; }; vector<Plan> plans;
+diff --git a/b911_nfp2/solver/src/bin/strip/polish.rs b/b911_nfp2/solver/src/bin/strip/polish.rs
+--- a/b911_nfp2/solver/src/bin/strip/polish.rs
++++ b/b911_nfp2/solver/src/bin/strip/polish.rs
+@@ -398,6 +398,8 @@ pub fn polish(
+     lower_bound: f64,
+     trial_start: Option<Vec<Pose>>,
+ ) {
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong(sparrow::moc::LP);
+     if Instant::now() >= end || out.length <= lower_bound + 1e-9 {
+         return;
+     }
+@@ -451,6 +453,8 @@ pub fn reopen(layout: &Layout, p: &[Pose], end: Instant, precision: f64) -> Opti
+     if Instant::now() >= end {
+         return None;
+     }
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong(sparrow::moc::LP);
+     let length = layout.length(p);
+     let cells: Vec<_> = layout
+         .shapes
+diff --git a/b911_nfp2/solver/src/bin/strip/search.rs b/b911_nfp2/solver/src/bin/strip/search.rs
+--- a/b911_nfp2/solver/src/bin/strip/search.rs
++++ b/b911_nfp2/solver/src/bin/strip/search.rs
+@@ -327,6 +327,8 @@ pub fn improve(out: &mut Results<'_, '_>, warm: bool, lower_bound: f64) -> Resul
+     // Cold construction keeps the cheaper conservative simplification.
+     let repair = warm;
+     let model = Model::new(layout, out.deadline, repair)?;
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("search", "nest");
+     let threads = layout.req.threads.clamp(1, 2);
+     let mut rng = Xoshiro256PlusPlus::seed_from_u64(layout.req.seed);
+     let mut expl = DEFAULT_SPARROW_CONFIG.expl_cfg;
+@@ -349,6 +351,12 @@ pub fn improve(out: &mut Results<'_, '_>, warm: bool, lower_bound: f64) -> Resul
+     }
+     while !out.failed && out.length > lower_bound + 1e-9 && Instant::now() < end {
+         let before = out.length;
++        #[cfg(feature = "measure")]
++        let mut moc_e = sparrow::moc::dong("stage");
++        #[cfg(feature = "measure")]
++        moc_e.chu("ai", "strip").chu("ten", format!("{phase:?}")).so("so", stage).so("dai0", out.length);
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::BUILD);
+         let anchor_length = anchor
+             .as_ref()
+             .map(|s| s.strip_width())
+@@ -404,15 +412,21 @@ pub fn improve(out: &mut Results<'_, '_>, warm: bool, lower_bound: f64) -> Resul
+         if trace {
+             eprintln!("init {:?} loss={}", phase, sep.ct.get_total_loss());
+         }
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::PLAN);
+         if sep.ct.get_total_loss() != 0. {
+             let until =
+                 end.min(Instant::now() + Duration::from_millis(if stage == 0 { 280 } else { 950 }));
++            #[cfg(feature = "measure")]
++            let mut moc_g = sparrow::moc::dong("start");
+             let (sol, ct) = sep.separate(
+                 &BasicTerminator {
+                     timeout: Some(until),
+                 },
+                 &mut DummySolListener,
+             );
++            #[cfg(feature = "measure")]
++            { moc_g.chu("ai", "strip").tho("tiep", true).tho("duoc", ct.get_total_loss() == 0.0).so("dai", sol.strip_width()); drop(moc_g); }
+             if let Some(p) = model.extract(layout, &sol) {
+                 out.consider(p);
+             }
+@@ -460,6 +474,8 @@ pub fn improve(out: &mut Results<'_, '_>, warm: bool, lower_bound: f64) -> Resul
+             next_probe: Instant::now(),
+             repair,
+         };
++        #[cfg(feature = "measure")]
++        moc_e.so("luc_explore", sparrow::moc::gio().round()).so("buoc_co", expl.shrink_step);
+         let solutions = exploration_phase(
+             &mut sep,
+             &mut listener,
+@@ -469,6 +485,8 @@ pub fn improve(out: &mut Results<'_, '_>, warm: bool, lower_bound: f64) -> Resul
+             &expl,
+         );
+         let mut best = solutions.into_iter().last().unwrap();
++        #[cfg(feature = "measure")]
++        { moc_e.so("luc_compress", sparrow::moc::gio().round()); sparrow::moc::vao(sparrow::moc::PLAN); }
+         cmpr.time_limit = stop.saturating_duration_since(Instant::now());
+         if !cmpr.time_limit.is_zero() {
+             best = compression_phase(
+@@ -481,6 +499,8 @@ pub fn improve(out: &mut Results<'_, '_>, warm: bool, lower_bound: f64) -> Resul
+                 &cmpr,
+             );
+         }
++        #[cfg(feature = "measure")]
++        { moc_e.so("luc_lp", sparrow::moc::gio().round()).so("dai_truoc_lp", out.length); sparrow::moc::vao(sparrow::moc::PLAN); }
+         let wall = best.strip_width();
+         let pre_lp = out.length;
+         let until = end.min(Instant::now() + reserve.mul_f64(1.5));
+@@ -497,6 +517,8 @@ pub fn improve(out: &mut Results<'_, '_>, warm: bool, lower_bound: f64) -> Resul
+             super::polish::polish(out, until, lower_bound, Some(q));
+             polished = out.length;
+         }
++        #[cfg(feature = "measure")]
++        moc_e.so("luc_xong", sparrow::moc::gio().round());
+         if wall < anchor_length {
+             anchor = Some(best);
+         }
+@@ -510,6 +532,8 @@ pub fn improve(out: &mut Results<'_, '_>, warm: bool, lower_bound: f64) -> Resul
+                 sep.total_evals
+             );
+         }
++        #[cfg(feature = "measure")]
++        { moc_e.so("dai1", out.length).so("dai_tho", wall); drop(moc_e); sparrow::moc::xa(); }
+         let changed = out.length + 1e-5 < before || wall + 0.05 < anchor_length;
+         stale = if changed { 0 } else { stale + 1 };
+         phase = if changed {
+diff --git a/b911_nfp2/solver/src/bin/strip.rs b/b911_nfp2/solver/src/bin/strip.rs
+--- a/b911_nfp2/solver/src/bin/strip.rs
++++ b/b911_nfp2/solver/src/bin/strip.rs
+@@ -75,6 +75,10 @@ impl Results<'_, '_> {
+     }
+ 
+     fn consider(&mut self, mut p: Vec<Pose>) {
++        #[cfg(feature = "measure")]
++        let _moc_l = sparrow::moc::trong(sparrow::moc::REAL_EDGES);
++        #[cfg(feature = "measure")]
++        sparrow::moc::dem(sparrow::moc::REAL_CHECKS, 1);
+         if !self.layout.normalize(&mut p) {
+             return;
+         }
+@@ -88,6 +92,8 @@ impl Results<'_, '_> {
+ }
+ 
+ fn run(req: &Request, sink: &mut dyn Write, polish_only: bool) -> Result<()> {
++    #[cfg(feature = "measure")]
++    sparrow::moc::x("run", &format!(",\"ai\":\"strip\",\"seed\":{},\"xin_s\":{:.2},\"luong_xin\":{},\"manh\":{},\"tiep\":{},\"avx2\":{}", req.seed, req.seconds, req.threads, req.items.len(), req.initial.is_some(), cfg!(target_feature = "avx2")));
+     let start = Instant::now();
+     ensure!(
+         req.seconds.is_finite() && req.seconds >= 0.,
+@@ -141,6 +147,14 @@ fn run(req: &Request, sink: &mut dyn Write, polish_only: bool) -> Result<()> {
+ }
+ 
+ fn main() -> Result<()> {
++    #[cfg(feature = "measure")]
++    sparrow::moc::toi_da_thu(300);
++    #[cfg(feature = "measure")]
++    sparrow::moc::nhip_ghi(1_000_000_000);
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong_loi("strip", sparrow::moc::SETUP);
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("setup", "nest");
+     let mut line = String::new();
+     io::stdin().lock().read_line(&mut line)?;
+     let req = serde_json::from_str(&line)?;
+@@ -151,5 +165,9 @@ fn main() -> Result<()> {
+     };
+     let result=run(&req, &mut io::stdout().lock(), polish_only);
+     sparrow::sample::search::vacancy_report();
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("done", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::xa();
+     result
+ }
+diff --git a/b911_nfp2/solver/vendor/sparrow/src/eval/sep_evaluator.rs b/b911_nfp2/solver/vendor/sparrow/src/eval/sep_evaluator.rs
+--- a/b911_nfp2/solver/vendor/sparrow/src/eval/sep_evaluator.rs
++++ b/b911_nfp2/solver/vendor/sparrow/src/eval/sep_evaluator.rs
+@@ -80,6 +80,8 @@ impl<'a> SampleEvaluator for SeparationEvaluator<'a> {
+             &mut should_stop,
+         );
+ 
++        #[cfg(feature = "measure")]
++        if stopped_during_surrogate_check { crate::moc::gia(true); }
+         match stopped_during_surrogate_check {
+             true => SampleEval::Invalid,
+             false => {
+@@ -90,6 +92,8 @@ impl<'a> SampleEvaluator for SeparationEvaluator<'a> {
+                     &mut should_stop,
+                 );
+ 
++                #[cfg(feature = "measure")]
++                crate::moc::gia(stopped_during_precise_check);
+                 match stopped_during_precise_check {
+                     true => SampleEval::Invalid,
+                     false if self.collector.len() == n_ignored_hazards => {
+diff --git a/b911_nfp2/solver/vendor/sparrow/src/lib.rs b/b911_nfp2/solver/vendor/sparrow/src/lib.rs
+--- a/b911_nfp2/solver/vendor/sparrow/src/lib.rs
++++ b/b911_nfp2/solver/vendor/sparrow/src/lib.rs
+@@ -6,6 +6,8 @@ use jagua_rs::Instant;
+ use numfmt::{Formatter, Precision, Scales};
+ use std::sync::LazyLock;
+ 
++#[cfg(feature = "measure")]
++pub mod moc;
+ pub mod optimizer;
+ pub mod quantify;
+ pub mod sample;
+diff --git a/b911_nfp2/solver/vendor/sparrow/src/optimizer/compress.rs b/b911_nfp2/solver/vendor/sparrow/src/optimizer/compress.rs
+--- a/b911_nfp2/solver/vendor/sparrow/src/optimizer/compress.rs
++++ b/b911_nfp2/solver/vendor/sparrow/src/optimizer/compress.rs
+@@ -44,13 +44,19 @@ pub fn compression_phase(
+             break;
+         }
+         sol_listener.report_compression_progress(step);
++        #[cfg(feature = "measure")]
++        let mut moc_t = crate::moc::thu("strip", "compress", next_width);
+         match attempt_to_compress(sep, &best_sol, step, term, sol_listener) {
+             Some(compacted_sol) => {
++                #[cfg(feature = "measure")]
++                { moc_t.tho("duoc", true); drop(moc_t); crate::moc::vao(crate::moc::PLAN); }
+                 info!("[CMPR] success at {:.3}% ({:.3} | {:.3}%)", step * 100.0, compacted_sol.strip_width(), compacted_sol.density() * 100.0);
+                 sol_listener.report(ReportType::CmprFeas, &compacted_sol);
+                 best_sol = compacted_sol;
+             }
+             None => {
++                #[cfg(feature = "measure")]
++                { moc_t.tho("duoc", false); drop(moc_t); crate::moc::vao(crate::moc::PLAN); }
+                 info!("[CMPR] failed at {:.3}%", step * 100.0);
+                 n_failed_attempts += 1;
+             }
+@@ -63,15 +69,23 @@ pub fn compression_phase(
+ 
+ fn attempt_to_compress(sep: &mut Separator, init_sol: &SPSolution, r_shrink: f32, term: &impl Terminator, sol_listener: &mut impl SolutionListener) -> Option<SPSolution> {
+     // Restore to the initial solution and width
++    #[cfg(feature = "measure")]
++    crate::moc::vao(crate::moc::RESTORE);
+     sep.change_strip_width(init_sol.strip_width(), None).ok()?;
+     sep.rollback(init_sol, None);
+ 
+     // Shrink the container by the provided amount at a random position
++    #[cfg(feature = "measure")]
++    crate::moc::vao(crate::moc::SETUP);
++    #[cfg(feature = "measure")]
++    crate::moc::dem(crate::moc::SHRINKS, 1);
+     let new_width = init_sol.strip_width() * (1.0 - r_shrink);
+     let split_pos = sep.rng.random_range(0.0..sep.prob.strip_width());
+     sep.change_strip_width(new_width, Some(split_pos)).ok()?;
+ 
+     // Try to separate layout, if all collisions are eliminated, return the solution
++    #[cfg(feature = "measure")]
++    crate::moc::vao(crate::moc::PLAN);
+     let (compacted_sol, ot) = sep.separate(term, sol_listener);
+     match ot.get_total_loss() == 0.0 {
+         true => Some(compacted_sol),
+diff --git a/b911_nfp2/solver/vendor/sparrow/src/optimizer/explore.rs b/b911_nfp2/solver/vendor/sparrow/src/optimizer/explore.rs
+--- a/b911_nfp2/solver/vendor/sparrow/src/optimizer/explore.rs
++++ b/b911_nfp2/solver/vendor/sparrow/src/optimizer/explore.rs
+@@ -36,8 +36,12 @@ pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionLi
+ 
+     while !term.kill() {
+         // Attempt to separate the current layout
++        #[cfg(feature = "measure")]
++        let mut moc_t = crate::moc::thu("strip", "explore", current_width);
+         let local_best = sep.separate(term, sol_listener);
+         let total_loss = local_best.1.get_total_loss();
++        #[cfg(feature = "measure")]
++        { moc_t.tho("duoc", total_loss == 0.0).so("con_chong", total_loss); drop(moc_t); crate::moc::vao(crate::moc::PLAN); }
+ 
+         if total_loss == 0.0 {
+             // If successfully separated
+@@ -54,9 +58,15 @@ pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionLi
+                 break;
+             }
+             info!("[EXPL] shrinking strip by {}%: {:.3} -> {:.3}", config.shrink_step * 100.0, current_width, next_width);
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::SETUP);
++            #[cfg(feature = "measure")]
++            crate::moc::dem(crate::moc::SHRINKS, 1);
+             if sep.change_strip_width(next_width, None).is_err() {
+                 break;
+             }
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::PLAN);
+             current_width = next_width;
+             infeas_sol_pool.clear();
+         } else {
+@@ -87,8 +97,16 @@ pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionLi
+             };
+ 
+             // Rollback to this solution and disrupt it.
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::RESTORE);
+             sep.rollback(selected_sol, None);
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::DISRUPT);
++            #[cfg(feature = "measure")]
++            crate::moc::dem(crate::moc::SWAPS, 1);
+             disrupt_solution(sep, config);
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::PLAN);
+         }
+     }
+ 
+diff --git a/b911_nfp2/solver/vendor/sparrow/src/optimizer/separator.rs b/b911_nfp2/solver/vendor/sparrow/src/optimizer/separator.rs
+--- a/b911_nfp2/solver/vendor/sparrow/src/optimizer/separator.rs
++++ b/b911_nfp2/solver/vendor/sparrow/src/optimizer/separator.rs
+@@ -87,6 +87,8 @@ impl Separator {
+ 
+     /// Algorithm 9 from https://doi.org/10.48550/arXiv.2509.13329
+     pub fn separate(&mut self, term: &impl Terminator, sol_listener: &mut impl SolutionListener) -> (SPSolution, CTSnapshot) {
++        #[cfg(feature = "measure")]
++        let _moc_s = crate::moc::trong(crate::moc::PLAN);
+         let prior_attempts = self.fusion_catalog_attempts;
+         let prior_skips = self.fusion_memory_skips;
+         let mut min_loss_sol = (self.prob.save(), self.ct.save());
+@@ -115,7 +117,11 @@ impl Separator {
+                     break 'outer;
+                 }
+                 let (loss_before, w_loss_before) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
++                #[cfg(feature = "measure")]
++                crate::moc::dem(crate::moc::ROUNDS, 1);
+                 sep_stats += self.move_items_multi(term);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 let (loss, w_loss) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
+ 
+                 debug!("[SEP] [s:{n_strikes},i:{n_iter}] ( ) l: {} -> {}, wl: {} -> {}, (min l: {})", FMT().fmt2(loss_before), FMT().fmt2(loss), FMT().fmt2(w_loss_before), FMT().fmt2(w_loss), FMT().fmt2(min_loss));
+@@ -144,7 +150,11 @@ impl Separator {
+ 
+                 sol_listener.report_separation_progress(progress(n_iter + 1, min_loss));
+                 // Update the GLS weights
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::REWEIGH);
+                 self.ct.update_weights();
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 n_iter += 1;
+             }
+ 
+@@ -155,7 +165,11 @@ impl Separator {
+                 // Substantial improvement, reset strike counter
+                 n_strikes = 0;
+             }
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::RESTORE);
+             self.rollback(&min_loss_sol.0, Some(&min_loss_sol.1));
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::PLAN);
+         }
+         let secs = start.elapsed().as_secs_f32();
+         if self.config.fusion != FusionMode::Off && self.fusion_catalog_attempts != prior_attempts {
+@@ -186,14 +200,20 @@ impl Separator {
+ 
+     /// Algorithm 10 from https://doi.org/10.48550/arXiv.2509.13329
+     fn move_items_multi(&mut self, term: &impl Terminator) -> SepStats {
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::SYNC);
+         let master_sol = self.prob.save();
+         #[cfg(feature = "loss-cut")]
+         let colliding = self.ct.colliding_keys(self.prob.layout());
+ 
+         // Define the parallel execution closure
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::CHO);
+         let mut separate_multi = || -> SepStats {
+             self.workers.par_iter_mut().map(|worker| {
+                 // Sync the workers with the master
++                #[cfg(feature = "measure")]
++                let _moc_l = crate::moc::trong_loi("strip", crate::moc::SYNC);
+                 worker.load(&master_sol, &self.ct);
+                 // Let all of them run `move_items` with unique random orderings in which the items are moved
+                 #[cfg(feature = "loss-cut")]
+@@ -209,9 +229,13 @@ impl Separator {
+             None => separate_multi(),
+         };
+ 
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::SYNC);
+         debug!("[MOD] optimizers w_o's: {:?}",self.workers.iter().map(|opt| opt.ct.get_total_weighted_loss()).collect_vec());
+ 
+         if self.config.fusion != FusionMode::Off {
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::FUSE);
+             super::fusion::select(self, &|| term.kill());
+             return sep_report;
+         }
+diff --git a/b911_nfp2/solver/vendor/sparrow/src/optimizer/worker.rs b/b911_nfp2/solver/vendor/sparrow/src/optimizer/worker.rs
+--- a/b911_nfp2/solver/vendor/sparrow/src/optimizer/worker.rs
++++ b/b911_nfp2/solver/vendor/sparrow/src/optimizer/worker.rs
+@@ -42,6 +42,8 @@ impl SeparatorWorker {
+     }
+ 
+     pub(super) fn move_candidates(&mut self, mut candidates: Vec<PItemKey>) -> SepStats {
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::ROUND);
+         candidates.shuffle(&mut self.rng);
+         let mut total_moves = 0;
+         let mut total_evals = 0;
+@@ -53,6 +55,8 @@ impl SeparatorWorker {
+                 let item = self.prob.layout().placed_items()[pk].item();
+ 
+                 // Create an 'evaluator' to perform collision detection and collision quantification of the samples during the search
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ORDER);
+                 let evaluator = SeparationEvaluator::new(self.prob.layout(), item, pk, &self.ct);
+ 
+                 // Perform the search for a better position for the item
+@@ -62,7 +66,11 @@ impl SeparatorWorker {
+                 let (new_dt, _eval) = best_sample.expect("search_placement should always return a sample");
+ 
+                 // Move the item to the new position
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLACE);
+                 self.move_item(pk, new_dt);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ROUND);
+                 total_moves += 1;
+                 total_evals += n_evals;
+             }
+diff --git a/b911_nfp2/solver/vendor/sparrow/src/sample/search.rs b/b911_nfp2/solver/vendor/sparrow/src/sample/search.rs
+--- a/b911_nfp2/solver/vendor/sparrow/src/sample/search.rs
++++ b/b911_nfp2/solver/vendor/sparrow/src/sample/search.rs
+@@ -40,6 +40,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+     };
+     let container_sampler = UniformBBoxSampler::new(l.container().outer_cd().bbox(), item, l.container().outer_cd().bbox());
+ 
++    #[cfg(feature = "measure")]
++    let moc_a = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::NEAR); }
+     //Perform the focussed sampling
+     if let Some(focussed_sampler) = focussed_sampler {
+         for _ in 0..sample_config.n_focussed_samples {
+@@ -58,6 +62,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+         if best_samples.report(dt,eval){reported+=1;}
+     }
+     VACCOUNTERS[2].fetch_add(reported,VCOrd::Relaxed);
++    #[cfg(feature = "measure")]
++    let moc_b = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::ANYWHERE); }
+     //Perform the container-wide sampling
+     if let Some(container_sampler) = container_sampler {
+         for _ in 0..sample_config.n_container_samples {
+@@ -68,6 +76,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_c = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::COARSE); }
+     //Refine some of the best random samples to a local minimum in two steps:
+ 
+     //1. Do a first refinement of all 'best samples' using coordinate descent
+@@ -77,6 +89,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+     }
+ 
+ 
++    #[cfg(feature = "measure")]
++    let moc_d = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::FINE); }
+     //2. Take the best one and do an even finer coordinate descent refinement
+     let final_sample = best_samples.best().map(|s|
+         refine_coord_desc(s, &mut evaluator, final_refine_cd_config(item), rng)
+@@ -93,6 +109,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+         VACCOUNTERS[4].fetch_add(1,VCOrd::Relaxed);
+         vac_save(obj.shape().bbox(),obj.d_transf(),answer);
+     }
++    #[cfg(feature = "measure")]
++    let moc_g = |s: &Option<(DTransformation, SampleEval)>| match s { Some((_, SampleEval::Clear { loss } | SampleEval::Collision { loss })) => f64::from(*loss), _ => f64::INFINITY };
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::doi([&moc_a, &moc_b, &moc_c, &moc_d, &final_sample].map(moc_g)); }
+     debug!("[S] {} samples evaluated, final: {:?}",evaluator.n_evals(),final_sample);
+     (final_sample, evaluator.n_evals())
+ }
+diff --git a/bench.py b/bench.py
+--- a/bench.py
++++ b/bench.py
+@@ -1,4 +1,5 @@
+ """Run final orders by default, 'train' for sheets, or 'native' for CPU parity."""
++import moc_do  # measure
+ import argparse
+ import csv
+ import glob
+@@ -118,12 +119,14 @@ def solve(path, cpus, *, start=None, budget=90, seed=223):
+                     launched = time.perf_counter()
+                     metrics['prepare_s'] += launched - tick
+                 try:
++                    moc_n = moc_do.nest("rust", lan=i, bo=target * sum(mix.values()), phoi=[target * mix.get(s, 0) for s in SIZES], xin_s=round(sec, 2), kieu="moi", mat_do=search.goal, dich=problem["L"], lan_thu=search.trial)  # measure
+                     rc=subprocess.run(args,timeout=min(sec+.4,deadline-2.2-clock()),stdout=log,stderr=subprocess.STDOUT).returncode
+                 except subprocess.TimeoutExpired: rc=124
+                 if measure:
+                     returned = time.perf_counter()
+                     metrics['subprocess_s'] += returned - launched
+                     metrics['nonzero_exit'] += int(rc != 0)
++                    moc_n.them(rc=rc, xong_luc=moc_do.gio())  # measure
+                 n, length = 0, None
+                 if out.exists():
+                     counts, places = search.convert(read(out)["placements"])
+@@ -138,10 +141,12 @@ def solve(path, cpus, *, start=None, budget=90, seed=223):
+                         if score['valid']:
+                             n=counts[next(iter(mix))]
+                             length = score["length_mm"]
++                            moc_do.x("so_do", ai="rust", lan=i, id="-".join(str(counts[s]) for s in SIZES), bo=sum(counts.values()), dai=length)  # measure
+                             nest.remember(best, counts, length, places, str(out.relative_to(home)))
+                         else:
+                             print('invalid',score['errors'],file=log,flush=True)
+                 print('status',rc,n,file=log,flush=True)
++                moc_n.xong(n=n, dai1=length)  # measure
+                 search.advance(n, length)
+         return best
+     pool={}
+@@ -153,7 +158,11 @@ def solve(path, cpus, *, start=None, budget=90, seed=223):
+                 if k not in pool or v[0]<pool[k][0]:pool[k]=v
+     if measure:
+         milp_start = time.perf_counter()
++    moc_do.mark("rust_plan", "plan")  # measure
++    moc_c = moc_do.dong("viec", ten="milp", ai="rust", so=len(pool))  # measure
+     assembled = nest.combine(pool, demand)
++    moc_c.xong(co=assembled is not None)  # measure
++    if assembled: moc_do.plan("rust", sum(s["length"] * s["layers"] for s in assembled[1]), None, [[sum(s["mix"]), s["layers"]] for s in assembled[1]], that=True)  # measure
+     if not assembled:
+         raise RuntimeError(f"No exact layer solution for {path} with mixes {list(pool)}")
+     result, sources = assembled
+diff --git a/solver/cutting/__main__.py b/solver/cutting/__main__.py
+--- a/solver/cutting/__main__.py
++++ b/solver/cutting/__main__.py
+@@ -1,4 +1,5 @@
+ """Offline CLI and isolated web worker. Never mix report metadata into the export."""
++import moc_do  # measure
+ import argparse
+ import json
+ import os
+@@ -56,7 +57,9 @@ def run():
+         p.error("Choose distinct input and output paths")
+     if args.save_bands and args.save_bands.exists():
+         p.error("--save-bands must be a new file")
++    moc_do.mark("read", "read")  # measure
+     data = json.loads(args.input.read_text(encoding="utf-8-sig"))
++    moc_do.mark("setup", "plan")  # measure
+     seed_report = None
+     if args.request:
+         if args.seed_report or args.workers != 2 or args.bands or args.save_bands or args.uniform_seams:
+@@ -82,8 +85,12 @@ def run():
+ 
+     options = Options(seed_report=seed_report, workers=args.workers, bands=tuple(args.bands),
+                       save_bands=args.save_bands, uniform_seams=args.uniform_seams)
++    moc_do.mark("race", "nest")  # measure
+     result = solve(req, publish=write, options=options)
++    moc_do.mark("race_end", "certify")  # measure
++    moc_do.mark("write", "write")  # measure
+     write(result)
++    moc_do.mark("exit", "idle")  # measure
+     if not args.request:
+         s = result["candidates"][0]["score"]
+         print(json.dumps(dict(valid=True, engine=result["engine"], nest_markers=result["nest_markers"],
+diff --git a/solver/cutting/order_worker.py b/solver/cutting/order_worker.py
+--- a/solver/cutting/order_worker.py
++++ b/solver/cutting/order_worker.py
+@@ -1,6 +1,7 @@
+ """One isolated half of a CPU order. Both children receive the same monotonic deadline."""
+ import os
+ from pathlib import Path
++import moc_do  # measure
+ import sys
+ from time import monotonic
+ 
+@@ -31,8 +32,11 @@ def b911(folder, start, budget):
+             last = item["score"]["utilization_pct"]
+ 
+     session.publish = publish
++    moc_do.mark("b911", "nest")  # measure
+     publish(session.run())
++    moc_do.mark("b911_end", "idle")  # measure
+     save(folder / "b911-stats.json", dict(session.stats))
++    moc_do.x("stats", ai="b911", dem=dict(session.stats))  # measure
+ 
+ 
+ def rust(folder, start, budget, cpus, seed):
+@@ -41,7 +45,9 @@ def rust(folder, start, budget, cpus, seed):
+ 
+     require_gap(bench.binary, 0)
+     bench.home = folder
++    moc_do.mark("rust", "nest")  # measure
+     bench.solve(folder / "input.json", cpus, start=start, budget=budget, seed=seed)
++    moc_do.mark("rust_end", "idle")  # measure
+     (folder / "input/result.json").replace(folder / "rustification.json")
+ 
+ 
+diff --git a/solver/cutting/portfolio.py b/solver/cutting/portfolio.py
+--- a/solver/cutting/portfolio.py
++++ b/solver/cutting/portfolio.py
+@@ -2,6 +2,7 @@
+ from contextlib import contextmanager
+ import os
+ from pathlib import Path
++import moc_do  # measure
+ import signal
+ import subprocess
+ import sys
+@@ -113,6 +114,8 @@ def race(session, cpus, folder):
+     try:
+         for name, ids in allocation.items():
+             active[name] = launch(name, ids, folder, session)
++            moc_do.route("solvers", list(active))  # measure
++            moc_do.x("solver", ai=name, vcpu=ids)  # measure
+         while active and not session.stop() and session.left() > .08:
+             for name, child in list(active.items()):
+                 rc = child.poll()
+@@ -125,6 +128,7 @@ def race(session, cpus, folder):
+                         used = len(result["markers"]) if name == "rustification" else 0
+                         if session.accept(NAMES[name], result, name, nest_used=used):
+                             row = next(row for _, k, row in session.accepted if k == name)
++                            moc_do.plan(name, row["score"]["length_mm"], row["score"]["utilization_pct"], [[sum(m["mix"].values()), m["layers"]] for m in row["score"]["markers"]])  # measure
+                             report["checked"][name] = dict(util_pct=row["score"]["utilization_pct"],
+                                                            seconds=session.elapsed())
+                     except (ValueError, TypeError, KeyError, IndexError) as exc:
+@@ -149,6 +153,7 @@ def race(session, cpus, folder):
+         session.stats["nest_trials"] = sum(lane.get("trials", 0) for lane in lanes)
+         session.stats["nest_markers"] = sum(lane.get("valid_candidates", 0) for lane in lanes)
+     report["winner"] = session.accepted[0][1]
++    moc_do.x("winner", ai=report["winner"], checked=report["checked"], errors=report["errors"])  # measure
+     report["elapsed_s"] = session.elapsed()
+     response = session.response(final=True)
+     response["portfolio"] = report
+diff --git a/solver/cutting/solver.py b/solver/cutting/solver.py
+--- a/solver/cutting/solver.py
++++ b/solver/cutting/solver.py
+@@ -2,6 +2,7 @@
+ from __future__ import annotations
+ 
+ import marshal
++import moc_do  # measure
+ import math
+ import time
+ from collections import Counter
+@@ -98,7 +99,9 @@ class Session:
+ 
+     def accept(self, name, result, key, mix=None, *, nest_used=0):
+         """Replace a version of the same plan, or add a distinct alternative."""
++        moc_k = moc_do.dong("viec", ten="check", ai=name)  # measure
+         score = self.check(result, mix)
++        moc_k.xong(co=score["valid"])  # measure
+         if not score["valid"]:
+             self.failures.update(score["errors"])
+             return False

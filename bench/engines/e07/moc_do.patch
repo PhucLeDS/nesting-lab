@@ -1,0 +1,622 @@
+diff --git a/backend/nesting/plan_order.py b/backend/nesting/plan_order.py
+--- a/backend/nesting/plan_order.py
++++ b/backend/nesting/plan_order.py
+@@ -9,6 +9,7 @@ import tempfile
+ import time
+ from collections import Counter
+ from pathlib import Path
++import moc_do  # measure
+ 
+ SOLVER_DIR = Path(__file__).resolve().parent.parent / "rust/vendor/giac90/cc90"
+ COMPARISON_SHARE = 0.08
+@@ -129,6 +130,7 @@ def run_cluster_solver(job, seconds, number, on_step=None):
+     else:
+         code, error_text = run_child(command, subprocess.DEVNULL)
+     if code != 0 or not result_path.exists():
++        moc_do.route("fallback", True)  # measure
+         print(error_text, file=sys.stderr)
+         return None
+     return json.loads(result_path.read_text("utf-8"))
+@@ -246,9 +248,11 @@ class Job:
+     def publish(self):
+         self.version += 1
+         plans = self.named_plans()
++        moc_w = moc_do.dong("viec", ten="write", trong="write")  # measure
+         draft_path = self.result_path.with_suffix(".draft")
+         draft_path.write_text(json.dumps({"plans": plans}), "utf-8")
+         os.replace(draft_path, self.result_path)
++        moc_w.xong()  # measure
+         self.report()
+ 
+     def report(self):
+@@ -296,9 +300,12 @@ def solve_in_one_run(job, total_sec):
+         if job.balanced is None:
+             job.balanced = found
+         job.best = least_fabric(job.best or job.quick, found)
++        moc_do.plan("giac90", fabric_length(job.best["plan"]), None, [[sum(m["counts"].values()), sum(m["spreads"])] for m in job.best["plan"]["markers"]], nhanh=job.best is job.quick)  # measure
+         job.publish()
+ 
++    moc_do.mark("giac90", "nest")  # measure
+     layout = run_cluster_solver(job, total_sec - job.elapsed_sec(), 1, keep_plan)
++    moc_do.mark("giac90_end", "write")  # measure
+     if layout is None:
+         return False
+     keep_plan(layout)
+@@ -306,7 +313,10 @@ def solve_in_one_run(job, total_sec):
+ 
+ 
+ def solve_order(job, total_sec, stops_itself):
++    moc_do.mark("quick", "nest")  # measure
+     solve_quick(job, min(QUICK_SEC, total_sec * QUICK_SHARE))
++    moc_do.mark("quick_end", "plan")  # measure
++    moc_do.plan("quick", fabric_length(job.quick["plan"]), None, [[sum(m["counts"].values()), sum(m["spreads"])] for m in job.quick["plan"]["markers"]])  # measure
+     job.publish()
+     if job.uses_cluster and not stops_itself:
+         if solve_in_one_run(job, total_sec):
+@@ -343,7 +353,9 @@ def solve_order(job, total_sec, stops_itself):
+ 
+ def main():
+     cli_path, request_path, result_path, solver = sys.argv[1:5]
++    moc_do.mark("read", "read")  # measure
+     request = json.loads(Path(request_path).read_text("utf-8"))
++    moc_do.mark("asked", "plan")  # measure
+     options = request["options"]
+     enforce_limits(options)
+     with tempfile.TemporaryDirectory(prefix="order-plan-") as folder_name:
+@@ -353,6 +365,7 @@ def main():
+         uses_cluster = solver == "cluster" and (can_keep_gap or not has_gap)
+         job = Job(cli_path, request, folder, Path(result_path), uses_cluster)
+         solve_order(job, options["timeLimitSec"], bool(options.get("autoStop")))
++        moc_do.mark("exit", "idle")  # measure
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/backend/rust/vendor/giac90/cc90/cutplan/src/pack.rs b/backend/rust/vendor/giac90/cc90/cutplan/src/pack.rs
+--- a/backend/rust/vendor/giac90/cc90/cutplan/src/pack.rs
++++ b/backend/rust/vendor/giac90/cc90/cutplan/src/pack.rs
+@@ -110,6 +110,12 @@ pub struct Packed {
+ 
+ /// Một lượt chạy. `workers` luồng cùng gỡ chồng lấn trên một lời giải.
+ pub fn pack(order: &Order, ratio: &[usize], mode: Mode, end: Instant, workers: usize, seed: u64, warm: Option<&Packed>) -> Result<Packed> {
++    #[cfg(feature = "measure")]
++    sparrow::moc::nhip_ghi(200_000_000);
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong_loi("bin1", sparrow::moc::SETUP);
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("setup", "nest");
+     let p = problem(order, ratio, mode)?;
+     let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+     let start = Instant::now();
+@@ -122,11 +128,19 @@ pub fn pack(order: &Order, ratio: &[usize], mode: Mode, end: Instant, workers: u
+         }
+         None => LBFBuilder::new(p.inst.clone(), Xoshiro256PlusPlus::seed_from_u64(rng.next_u64()), LBF_SAMPLE_CONFIG)?.construct()?.prob,
+     };
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("built", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::x("best", &format!(",\"ai\":\"bin1\",\"tu\":\"build\",\"dai\":{:.3}", prob.strip_width()));
+     let mut best = prob.save();
+     let mut cfg = DEFAULT_SPARROW_CONFIG;
+     cfg.expl_cfg.separator_config.n_workers = workers;
+     cfg.cmpr_cfg.separator_config.n_workers = workers;
+     let mut sep = Separator::new(prob, Xoshiro256PlusPlus::seed_from_u64(rng.next_u64()), cfg.expl_cfg.separator_config);
++    #[cfg(feature = "measure")]
++    sparrow::moc::vao(sparrow::moc::PLAN);
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("shrink", "nest");
+     // Bước co lớn trước để qua nhanh đoạn dễ, rồi nhỏ dần.
+     let steps = [(0.02, Some(1)), (0.005, Some(2)), (0.001, None)];
+     for &(step, fails) in &steps[if warm.is_some() { 2 } else { 0 }..] {
+@@ -145,12 +159,22 @@ pub fn pack(order: &Order, ratio: &[usize], mode: Mode, end: Instant, workers: u
+             best = s;
+         }
+     }
++    #[cfg(feature = "measure")]
++    sparrow::moc::x("best", &format!(",\"ai\":\"bin1\",\"tu\":\"explore\",\"dai\":{:.3}", best.strip_width()));
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("compress", "nest");
+     let mut c = cfg.cmpr_cfg;
+     c.time_limit = end.saturating_duration_since(Instant::now());
+     if c.time_limit > Duration::from_millis(50) {
+         let mut sep = Separator::new(sep.prob, Xoshiro256PlusPlus::seed_from_u64(rng.next_u64()), c.separator_config);
+         best = compression_phase(&mut sep, &best, &mut DummySolListener, &Until(end), &c);
+     }
++    #[cfg(feature = "measure")]
++    sparrow::moc::x("best", &format!(",\"ai\":\"bin1\",\"tu\":\"compress\",\"dai\":{:.3}", best.strip_width()));
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("exit", "nest");
++    #[cfg(feature = "measure")]
++    sparrow::moc::xa();
+     Ok(Packed { layout: layout(order, ratio, &p.kinds, &p.inst, &best)?, sol: best })
+ }
+ 
+diff --git a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/eval/sep_evaluator.rs b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/eval/sep_evaluator.rs
+--- a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/eval/sep_evaluator.rs
++++ b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/eval/sep_evaluator.rs
+@@ -49,6 +49,8 @@ impl<'a> SampleEvaluator for SeparationEvaluator<'a> {
+     /// Evaluates a transformation. An upper bound can be provided to early terminate the process.
+     /// Algorithm 7 from https://doi.org/10.48550/arXiv.2509.13329
+     fn evaluate_sample(&mut self, dt: DTransformation, upper_bound: Option<SampleEval>) -> SampleEval {
++        #[cfg(feature = "measure")]
++        crate::moc::gia(false);
+         self.n_evals += 1;
+         let cde = self.layout.cde();
+ 
+diff --git a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/lib.rs b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/lib.rs
+--- a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/lib.rs
++++ b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/lib.rs
+@@ -6,6 +6,8 @@ use jagua_rs::Instant;
+ use numfmt::{Formatter, Precision, Scales};
+ use std::sync::LazyLock;
+ 
++#[cfg(feature = "measure")]
++pub mod moc;
+ pub mod optimizer;
+ pub mod quantify;
+ pub mod sample;
+diff --git a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/optimizer/separator.rs b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/optimizer/separator.rs
+--- a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/optimizer/separator.rs
++++ b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/optimizer/separator.rs
+@@ -77,6 +77,8 @@ impl Separator {
+         sol_listener.report_separation_progress(progress(0, min_loss));
+         log!(self.config.log_level,"[SEP] separating at width: {:.3} and loss: {} ", self.prob.strip_width(), FMT().fmt2(min_loss));
+ 
++        #[cfg(feature = "measure")]
++        let mut moc_t = crate::moc::thu("bin1", "co", strip_width);
+         let mut n_strikes = 0;
+         let mut n_iter = 0;
+         let mut sep_stats = SepStats { total_moves: 0, total_evals: 0 };
+@@ -91,7 +93,13 @@ impl Separator {
+ 
+             while n_iter_no_improvement < self.config.iter_no_imprv_limit {
+                 let (loss_before, w_loss_before) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
++                #[cfg(feature = "measure")]
++                crate::moc::dem(crate::moc::ROUNDS, 1);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::CHO);
+                 sep_stats += self.move_items_multi();
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 let (loss, w_loss) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
+ 
+                 debug!("[SEP] [s:{n_strikes},i:{n_iter}] ( ) l: {} -> {}, wl: {} -> {}, (min l: {})", FMT().fmt2(loss_before), FMT().fmt2(loss), FMT().fmt2(w_loss_before), FMT().fmt2(w_loss), FMT().fmt2(min_loss));
+@@ -120,7 +128,11 @@ impl Separator {
+ 
+                 sol_listener.report_separation_progress(progress(n_iter + 1, min_loss));
+                 // Update the GLS weights
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::REWEIGH);
+                 self.ct.update_weights();
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 n_iter += 1;
+             }
+ 
+@@ -131,7 +143,11 @@ impl Separator {
+                 // Substantial improvement, reset strike counter
+                 n_strikes = 0;
+             }
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::RESTORE);
+             self.rollback(&min_loss_sol.0, Some(&min_loss_sol.1));
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::PLAN);
+         }
+         let secs = start.elapsed().as_secs_f32();
+         self.total_evals += sep_stats.total_evals;
+@@ -151,6 +167,8 @@ impl Separator {
+             iterations: n_iter,
+         });
+ 
++        #[cfg(feature = "measure")]
++        moc_t.tho("duoc", self.ct.get_total_loss() == 0.0);
+         // Return the best solution found: a feasible one if separation was successful, otherwise the 'least' infeasible one
+         (min_loss_sol.0, min_loss_sol.1)
+     }
+@@ -177,6 +195,8 @@ impl Separator {
+ 
+         debug!("[MOD] optimizers w_o's: {:?}",self.workers.iter().map(|opt| opt.ct.get_total_weighted_loss()).collect_vec());
+ 
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::SYNC);
+         // Check what run yielded the best solution (lowest collision quantification)
+         let (best_sol, best_ct) = self.workers.iter_mut()
+             .min_by_key(|opt| OrderedFloat(opt.ct.get_total_weighted_loss()))
+diff --git a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/optimizer/worker.rs b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/optimizer/worker.rs
+--- a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/optimizer/worker.rs
++++ b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/optimizer/worker.rs
+@@ -32,6 +32,8 @@ impl SeparatorWorker {
+ 
+     /// Algorithm 5 from https://doi.org/10.48550/arXiv.2509.13329
+     pub fn move_items(&mut self) -> SepStats {
++        #[cfg(feature = "measure")]
++        let _moc_l = crate::moc::trong(crate::moc::ROUND);
+         // Collect all colliding items in a random order
+         let candidates = self.prob.layout().placed_items().keys()
+             .filter(|pk| self.ct.get_loss(*pk) > 0.0)
+@@ -45,6 +47,8 @@ impl SeparatorWorker {
+         for &pk in candidates.iter() {
+             // First check if the item is still colliding
+             if self.ct.get_loss(pk) > 0.0 {
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ORDER);
+                 let item = self.prob.layout().placed_items()[pk].item();
+ 
+                 // Create an 'evaluator' to perform collision detection and collision quantification of the samples during the search
+@@ -54,10 +58,14 @@ impl SeparatorWorker {
+                 let (best_sample, n_evals) =
+                     search::search_placement(self.prob.layout(), item, Some(pk), evaluator, self.sample_config, &mut self.rng);
+ 
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLACE);
+                 let (new_dt, _eval) = best_sample.expect("search_placement should always return a sample");
+ 
+                 // Move the item to the new position
+                 self.move_item(pk, new_dt);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ROUND);
+                 total_moves += 1;
+                 total_evals += n_evals;
+             }
+diff --git a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/sample/search.rs b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/sample/search.rs
+--- a/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/sample/search.rs
++++ b/backend/rust/vendor/giac90/cc90/cutplan/vendor/sparrow/src/sample/search.rs
+@@ -45,6 +45,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+     };
+     let container_sampler = UniformBBoxSampler::new(l.container().outer_cd().bbox(), item, l.container().outer_cd().bbox());
+ 
++    #[cfg(feature = "measure")]
++    let moc_a = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::NEAR); }
+     //Perform the focussed sampling
+     if let Some(focussed_sampler) = focussed_sampler {
+         for _ in 0..sample_config.n_focussed_samples {
+@@ -54,6 +58,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_b = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::ANYWHERE); }
+     //Perform the container-wide sampling
+     if let Some(container_sampler) = container_sampler {
+         for _ in 0..sample_config.n_container_samples {
+@@ -73,6 +81,10 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_c = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::COARSE); }
+     //Refine some of the best random samples to a local minimum in two steps:
+ 
+     //1. Do a first refinement of all 'best samples' using coordinate descent
+@@ -82,11 +94,19 @@ pub fn search_placement(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, mut e
+     }
+ 
+ 
++    #[cfg(feature = "measure")]
++    let moc_d = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::FINE); }
+     //2. Take the best one and do an even finer coordinate descent refinement
+     let final_sample = best_samples.best().map(|s|
+         refine_coord_desc(s, &mut evaluator, final_refine_cd_config(item), rng)
+     );
+ 
++    #[cfg(feature = "measure")]
++    let moc_g = |s: &Option<(DTransformation, SampleEval)>| match s { Some((_, SampleEval::Clear { loss } | SampleEval::Collision { loss })) => f64::from(*loss), _ => f64::INFINITY };
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::doi([&moc_a, &moc_b, &moc_c, &moc_d, &final_sample].map(moc_g)); }
+     debug!("[S] {} samples evaluated, final: {:?}",evaluator.n_evals(),final_sample);
+     (final_sample, evaluator.n_evals())
+ }
+diff --git a/backend/rust/vendor/giac90/cc90/fresh.py b/backend/rust/vendor/giac90/cc90/fresh.py
+--- a/backend/rust/vendor/giac90/cc90/fresh.py
++++ b/backend/rust/vendor/giac90/cc90/fresh.py
+@@ -7,6 +7,7 @@ import argparse,json,math,os,random,subprocess,sys,tempfile,time
+ from concurrent.futures import ThreadPoolExecutor
+ from pathlib import Path
+ import scan,race
++import moc_do  # measure
+ from scan import Z,area
+ from plans import solve,export
+ from rules import TABLE,PLIES,to_solver,from_solver
+@@ -14,30 +15,38 @@ try: from strict import one as faults
+ except ImportError: faults=None
+ here=Path(__file__).resolve().parent
+ def main():
++    moc_do.mark("start", "read")  # measure
+     a=argparse.ArgumentParser();a.add_argument('input');a.add_argument('output');a.add_argument('--time',type=float,default=120);a.add_argument('--procs',type=int,default=os.cpu_count())
+     a.add_argument('--max-sets',type=int);a.add_argument('--max-plies',type=int,default=PLIES);a.add_argument('--table',type=float,default=TABLE);a.add_argument('--gap',type=float,default=0);a.add_argument('--edge',type=float,default=0);a.add_argument('--mode',choices=('free','set','one'),default='free');a.add_argument('--seed',type=int,default=1);a.add_argument('--pool');a.add_argument('--steps',action='store_true');z=a.parse_args()
+     t0=time.time();left=lambda:t0+z.time-time.time()-(5 if z.gap else 3)-(limit or 0);raw=json.loads(Path(z.input).read_bytes());d,names,back=to_solver(raw,z.gap,z.edge);Z[:]=d['order'];z.table=z.table or math.inf
+     many=len(Z)>4;limit=min(2,z.time/20) if many else None;real=sum(d['order'][q['size']]*p['quantity']*area(p['vertices']) for p,q in back.values());o='it';ar={s:sum(p['quantity']*area(p['vertices']) for p in d['pieces'] if p['size']==s) for s in Z}
+     scan.D.clear();scan.A.clear();scan.D[o]=d;scan.A[o]=ar;rng=random.Random(z.seed);per=max(1,sum(p['quantity'] for p in d['pieces'] if p['size'] in d['order'])/len(d['order']));K=min(z.max_sets or max(8,min(24 if len(d['order'])>2 else 100,round(100/per))),sum(d['order'].values()));alone=len(d['order'])==1;best={};tries={};every={}
+     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(z.procs) as ex:
++        moc_do.mark("tables", "nest")  # measure
+         tmp=Path(tmp);data=tmp/'in.json';data.write_text(json.dumps(d));subprocess.run([here/'bin6',data,'prepare',tmp/'nfp'],check=True)
++        moc_do.mark("tables_end", "plan")  # measure
+         pool=Path(z.pool) if z.pool else None;index=pool/'index.json' if pool else None
+         if index and index.exists():
+             for r,u,f,l in json.loads(index.read_text()): best[o,tuple(r)]=(o,tuple(r),sum(r),u,str(pool/f),l);every[o,tuple(r)]=[best[o,tuple(r)]]
+         # These two make bin6 do something else; job sets FRESH itself where it is wanted.
+         clean={k:v for k,v in os.environ.items() if k not in('MUTATE','FRESH')}
++        @moc_do.quanh("xep", k="nest", vao=lambda r, start, t0_, t1, secs, seed: dict(ai="giac90", bo=sum(r), phoi=r, xin_s=round(secs, 2), kieu="moi" if not start else "tiep" if isinstance(start, str) else "ghep" if start[0] == "join" else "doi co", nhiet=[t0_, t1], seed=seed), ra=lambda kq: dict(dai1=kq[5]) if kq else {})  # measure
+         def job(r,start,t0_,t1,secs,seed):
+             # Best layout of one mix after `secs`; the cheap start counts too.
+             src=tmp/f'{seed}.json';env=dict(clean,CLUSTER='1',LOCAL='12',MODE=z.mode,NFP=str(tmp/'nfp'),T0=str(t0_),T1=str(t1),SEED=str(seed));begin=time.time()
++            moc_a = moc_do.gio()  # measure
+             if isinstance(start,tuple) and start[0]=='join':
+                 x,y=(json.loads(Path(f).read_text())['placements'] for f in start[1:]);src.write_text(json.dumps(race.join(x,y,d['W'],[z.mode!='one' and seed%2==1,z.mode!='one' and seed//2%2==1])))
+             elif isinstance(start,tuple): src.write_text(race.relabel(o,start[1],r,random.Random(seed)));env['FRESH']='1'
+             elif start: src.write_bytes(Path(start).read_bytes())
+             else: subprocess.run([here/'bin1','marker',data,src,'--mode',z.mode,'--ratio',','.join(str(x) for x,s in zip(r,Z) if s in d['order']),'--time',str(min(4,secs/6)),'--threads','1','--workers','1','--seed',str(seed)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
++            moc_b = moc_do.gio()  # measure
+             out=tmp/'out';p=subprocess.run([here/'bin6',data,str(max(.5,secs-(time.time()-begin))),out,src],env=env,capture_output=True,text=True)
++            moc_do.x("buoc", seed=seed, bin1_s=(moc_b - moc_a) / 1e3, bin6_s=(moc_do.gio() - moc_b) / 1e3, ra=p.stdout.split()[1:], ma=p.returncode)  # measure
+             if not start and p.returncode==0 and not (out/src.name).exists():
+                 # Nothing shorter than the raw start, which Sparrow leaves up to 0.001 mm deep in its neighbours.
+                 # Never pass that on: pull it apart instead, at the cost of a few hundredths of a millimetre.
++                moc_do.x("go_them", seed=seed)  # measure
+                 p=subprocess.run([here/'bin6',data,'.3',out,src],env=dict(env,FRESH='1'),capture_output=True,text=True)
+             # The start itself comes last. A raw one is only left when nothing could pull it apart; the final check judges it.
+             for f in [out/src.name]+([src] if not isinstance(start,tuple) or start[0]=='join' else []):
+@@ -47,6 +56,7 @@ def main():
+             for r in rs:
+                 if r and r[5]<=z.table:
+                     every.setdefault(r[:2],[]).append(r)
++                    moc_do.x("so_do", ai="giac90", id="/".join(map(str, r[1])), bo=r[1], dai=r[5], cu=best[r[:2]][5] if r[:2] in best else None)  # measure
+                     if r[:2] not in best or r[5]<best[r[:2]][5]: best[r[:2]]=r
+         fits=lambda r:sum(ar[s]*k for s,k in zip(Z,r))/d['W']/.93<=z.table
+         ones=[tuple(int(s==t) for t in Z) for s in Z if s in d['order']];seed=iter(range(z.seed*10**4,10**9))
+@@ -71,19 +81,26 @@ def main():
+             for k in sorted(by,key=lambda k:(alone and sum(d['order'].values())%k>0,abs(k-88/per))):
+                 if by[k] and len(first)<z.procs: first.append(by[k].pop(0))
+         # More mixes than processes take turns, but never less than 4 s each.
++        moc_do.mark("fresh", "nest")  # measure
+         share=max(1,(left()-4)*.38);first=first[:z.procs*max(1,int(share/4))];t=share/max(1,math.ceil(len(first)/z.procs));keep(f.result() for f in single);keep(f.result() for f in [ex.submit(job,r,None,rng.choice([30,60]),4,t,next(seed)) for r in first])
++        moc_do.mark("fresh_end", "plan")  # measure
+         if not solve(best,o,limit): raise SystemExit('no plan fits: the table is too short for one set')
+         def result(s): return from_solver(export([((c[0],c[1],c[2],json.loads(Path(c[2]).read_text())['placements']),n) for c,n in s],z.max_plies or 10**9),back,z.gap,z.edge)
+         for part,share in (('move',.45),('warm',1)):
++            moc_do.mark(part, "plan")  # measure
+             t=left()*share;todo=[]
+             if t<2: break
+             s=solve(best,o,limit);src={}
+             if z.steps: Path(f'{z.output}.{part}').write_text(json.dumps(result(s)));print(json.dumps(dict(step=f'{z.output}.{part}')),flush=True)
++            moc_h = moc_do.dong("hope", ten=part)  # measure
+             if part=='move': hope,src=race.hopeful({k:v for k,v in best.items() if sum(k[1])<=K},o,tries,K);hope={k:v for k,v in hope.items() if v[5]<=z.table};h=[(c,n) for c,n in solve(hope,o,limit) if c[0] in src and hope[o,c[0]][4]==src[c[0]]];todo=[(c[0],src[c[0]] if isinstance(src[c[0]],tuple) else ('m',src[c[0]]),*((4,1.5) if isinstance(src[c[0]],tuple) else (8,2)),c[1]*n) for c,n in h]
++            moc_h.xong(doan=len(src), chon=len(todo), ghep=sum(x[1][0] == "join" for x in todo))  # measure
+             todo+=[(c[0],c[2],3 if part=='warm' else 5,1.2,c[1]*n) for c,n in s if sum(c[0])>1]
+             if not todo: todo=[(c[0],c[2],3,1,1) for c,n in s]
+             pick=todo[:z.procs]+rng.choices(todo,[x[4] for x in todo],k=max(0,z.procs-len(todo)))
++            moc_do.mark(part + "_nest", "nest")  # measure
+             keep(f.result() for f in [ex.submit(job,*x[:4],t,next(seed)) for x in pick])
++        moc_do.mark("certify", "certify")  # measure
+         def wrong(d,sol):
+             # The same check as strict.py, on what is about to be written.
+             if not faults: return []
+@@ -96,6 +113,7 @@ def main():
+             if not bad: break
+             # Drop the layouts at fault, fall back on the next shortest of the same mix, and plan again.
+             print('dropped after the final check:',bad[:2],file=sys.stderr);size=dict(zip(Z,names))
++            moc_do.x("dropped", so=len(bad))  # measure
+             out=[c for c,n in s if wrong(dict(raw,order={size[t]:k for t,k in zip(Z,c[0]) if k}),result([(c,1)]))]
+             if not out: raise SystemExit(f'the plan fails the final check: {bad[:2]}')
+             for c in out:
+@@ -109,6 +127,8 @@ def main():
+                 if Path(x[4])!=pool/f: (pool/f).write_bytes(Path(x[4]).read_bytes())
+                 kept.append((x[1],x[3],f,x[5]))
+             index.write_text(json.dumps(kept))
++    moc_do.mark("write", "write")  # measure
+     Path(z.output).write_text(json.dumps(sol));long=[max(v[0] for q in sol['placements'] if q['marker_id']==m['marker_id'] for v in q['vertices']) for m in sol['markers']];f=sum(l*sum(m['spreads']) for l,m in zip(long,sol['markers']))
+     print(json.dumps(dict(U=100*real/f/raw['W'],metres=f/1000,seconds=round(time.time()-t0,1),max_sets=max(sum(c[0]) for c,n in s),max_plies=min(z.max_plies or math.inf,max(n for c,n in s)),table_mm=math.ceil(max(long)),sizes=names,markers=[('/'.join(map(str,c[0])),n,round(l,1)) for (c,n),l in zip(s,long)])))
++    moc_do.mark("exit", "idle")  # measure
+ main()
+diff --git a/backend/rust/vendor/giac90/cc90/travel/src/cluster.rs b/backend/rust/vendor/giac90/cc90/travel/src/cluster.rs
+--- a/backend/rust/vendor/giac90/cc90/travel/src/cluster.rs
++++ b/backend/rust/vendor/giac90/cc90/travel/src/cluster.rs
+@@ -109,6 +109,8 @@ impl Job {
+                     continue;
+                 }
+                 let shapes = &self.shapes;
++                #[cfg(feature = "measure")]
++                crate::moc::gia(false);
+                 let c = self.cache[code]
+                     .get_or_insert_with(|| Contact::make(&shapes[a].polygons, &shapes[b].polygons, sign[i] * sign[j]));
+                 let local = &mut near[i * n + j];
+@@ -223,13 +225,21 @@ impl Job {
+         let (mut clock, mut sizes, mut deep) = ([0f64; 5], 0, 0);
+         let mut stats = [[0usize; 4]; MOVES];
+         let (mut tries, mut takes) = (0, 0);
++        #[cfg(feature = "measure")]
++        let (mut moc_qua, mut moc_bot) = (0u64, 0f64);
+         while start.elapsed().as_secs_f64() < seconds {
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::ROUND);
++            #[cfg(feature = "measure")]
++            crate::moc::dem(crate::moc::ROUNDS, 1);
+             let part = start.elapsed().as_secs_f64() / seconds;
+             let temp = if t0 > 0. && part > 0.9 { t1 * (0.15 / t1).powf(part * 10. - 9.) } else if t0 > 0. { t0 * (t1 / t0).powf(part / 0.9) } else { 0.5 * hot };
+             if falling && pull(part) < 0.93 * force {
+                 // Lengths under different pulls do not compare, so keep the best of this one and start a new record.
+                 self.finish(anchor.clone(), best);
+                 force = pull(part);
++                #[cfg(feature = "measure")]
++                crate::moc::x("force", &format!(",\"luc\":{force:.3},\"phan\":{part:.3}"));
+                 merit = self.relax(&mut a, force, 90, &mut heat);
+                 (record, anchor, pending) = (merit, a.clone(), 0);
+             }
+@@ -258,6 +268,8 @@ impl Job {
+                 Mode::Set => [0, 0, 0, 1, 1, 2, 3, 3, 4, 4, 4, 4, 5, 5],
+                 Mode::One => [0, 0, 0, 0, 2, 2, 3, 3, 4, 4, 4, 4, 5, 5],
+             }[rng.gen_range(0..14)];
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::DISRUPT);
+             let moved = match kind {
+                 0 => {
+                     let v = &choices[i];
+@@ -327,17 +339,23 @@ impl Job {
+                     list
+                 }
+             };
++            #[cfg(feature = "measure")]
++            crate::moc::dem(crate::moc::MOVES, 1);
+             tries += 1;
+             stall += 1;
+             stats[kind][0] += 1;
+             clock[if kind == 3 { 1 } else { 0 }] += t_move.elapsed().as_secs_f64();
+             let t_move = Instant::now();
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::ORDER);
+             let free = self.surroundings(&a, &b, &moved, REACH);
+             sizes += free.len();
+             clock[2] += t_move.elapsed().as_secs_f64();
+             let t_move = Instant::now();
+             // Of the moves that end well, one in twenty is above these marks; of all moves, three in four are.
+             // `total` stands in for the energy there before the move, which costs a call of its own.
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::COARSE);
+             if self.settle(&mut b, &free, 0) > total + 12000. || self.settle(&mut b, &free, 6) > total + 150. + 4. * room {
+                 clock[3] += t_move.elapsed().as_secs_f64();
+                 continue;
+@@ -347,11 +365,17 @@ impl Job {
+             clock[3] += t_move.elapsed().as_secs_f64();
+             let t_move = Instant::now();
+             // Half of the way tells enough about the hopeless ones.
++            #[cfg(feature = "measure")]
++            { moc_qua += 1; }
+             if e > before * 4. + 60. * force + 4. * room {
+                 continue;
+             }
+             deep += 1;
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::FINE);
+             e = self.settle(&mut b, &free, 70);
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::PLAN);
+             clock[4] += t_move.elapsed().as_secs_f64();
+             if e > before + if t0 > 0. { screen * force + 1.5 * room } else { screen * force * (1. + force) } {
+                 continue;
+@@ -364,6 +388,10 @@ impl Job {
+                     continue;
+                 }
+                 stats[kind][2] += 1;
++                #[cfg(feature = "measure")]
++                crate::moc::dem(crate::moc::MOVED, 1);
++                #[cfg(feature = "measure")]
++                { moc_bot += before - e; }
+                 takes += 1;
+                 pending += 1;
+                 a = b;
+@@ -401,6 +429,10 @@ impl Job {
+             }
+         }
+         self.finish(anchor, best);
++        #[cfg(feature = "measure")]
++        crate::moc::x("kinds", &format!(",\"kinds\":{stats:?},\"qua2\":{moc_qua},\"qua3\":{deep},\"tries\":{tries},\"takes\":{takes},\"bot\":{moc_bot:.1},\"quanh\":{sizes}"));
++        #[cfg(feature = "measure")]
++        crate::moc::xa();
+         eprintln!("clock move {:.1} relocate {:.1} before {:.1} settle25 {:.1} settle70 {:.1}; free {:.1}, deep {deep}", clock[0], clock[1], clock[2], clock[3], clock[4], sizes as f64 / tries.max(1) as f64);
+         eprintln!("contacts made {} in {:.2} s", contact::MADE.load(std::sync::atomic::Ordering::Relaxed), contact::SPENT.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6);
+         eprintln!("moves [tried, passed, taken, record] {stats:?}");
+diff --git a/backend/rust/vendor/giac90/cc90/travel/src/main.rs b/backend/rust/vendor/giac90/cc90/travel/src/main.rs
+--- a/backend/rust/vendor/giac90/cc90/travel/src/main.rs
++++ b/backend/rust/vendor/giac90/cc90/travel/src/main.rs
+@@ -1,3 +1,5 @@
++#[cfg(feature = "measure")]
++mod moc;
+ mod cluster;
+ mod contact;
+ mod exchange;
+@@ -118,8 +120,12 @@ impl Job {
+         std::thread::scope(|t| {
+             for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+                 t.spawn(|| loop {
++                    #[cfg(feature = "measure")]
++                    moc::vao(moc::NFP);
+                     let c = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                     if c >= 2 * m * m {
++                        #[cfg(feature = "measure")]
++                        moc::xa();
+                         break;
+                     }
+                     let (a, b) = (c / 2 / m, c / 2 % m);
+@@ -278,6 +284,8 @@ impl Job {
+             if dx.abs() > r[0] + z[0] + GAP || dy.abs() > r[1] + z[1] + GAP {
+                 continue;
+             }
++            #[cfg(feature = "measure")]
++            moc::gia(false);
+             let c = self.cache[code].get_or_insert_with(|| {
+                 Contact::make(
+                     &self.shapes[a].polygons,
+@@ -308,15 +316,27 @@ impl Job {
+         let mut active = Neighbors::default();
+         let mut func =
+             |x: &[f64], g: &mut [f64]| Some(self.energy(x, &s.sign, g, f, pressure, &mut active));
++        #[cfg(feature = "measure")]
++        let _moc_w = moc::trong(if moc::dang(moc::REAL_EDGES) { moc::REAL_EDGES } else { moc::WHOLE });
++        #[cfg(feature = "measure")]
++        moc::dem(moc::WHOLES, u64::from(!moc::dang(moc::REAL_EDGES)));
+         let (v, _) = lbfgs::minimize(&mut func, &mut s.xy, steps);
+         v
+     }
+     fn finish(&mut self, mut s: State, best: &mut State) -> bool {
++        #[cfg(feature = "measure")]
++        let _moc_f = moc::trong(moc::REAL_EDGES);
+         let mut p = vec![0.; s.sign.len()];
+         self.relax(&mut s, 0.08, 115, &mut p);
+         self.relax(&mut s, 0.003, 160, &mut p);
+         let err = self.relax(&mut s, 0., 280, &mut p);
++        #[cfg(feature = "measure")]
++        moc::dem(moc::REAL_CHECKS, 1);
++        #[cfg(feature = "measure")]
++        moc::dem(moc::REAL_FAILED, u64::from(!(err < 0.00001)));
+         if err < 0.00001 && s.xy.last() < best.xy.last() {
++            #[cfg(feature = "measure")]
++            moc::x("best", &format!(",\"ai\":\"bin6\",\"dai\":{:.3}", s.xy.last().unwrap()));
+             *best = s;
+             return true;
+         }
+@@ -385,7 +405,15 @@ fn main() {
+     let args: Vec<_> = env::args().collect();
+     let d = read(&args[1]);
+     let mut j = Job::new(d.clone());
++    #[cfg(feature = "measure")]
++    let _moc_l = moc::trong_loi("bin6", moc::SETUP);
++    #[cfg(feature = "measure")]
++    moc::mark("setup", "nest");
+     if args[2] == "prepare" {
++        #[cfg(feature = "measure")]
++        let _moc_p = moc::dong("prepare");
++        #[cfg(feature = "measure")]
++        moc::vao(moc::CHO);
+         return j.prepare(&args[3]);
+     }
+     j.mode = match env::var("MODE").as_deref() {
+@@ -409,13 +437,21 @@ fn main() {
+         let now = Instant::now();
+         let mut d = read(file);
+         assert_eq!(d["markers"].as_array().unwrap().len(), 1);
++        #[cfg(feature = "measure")]
++        moc::vao(moc::SETUP);
+         let mut s = j.load(&d);
++        #[cfg(feature = "measure")]
++        moc::vao(moc::PLAN);
+         // FRESH=1: the input may overlap, so any valid result counts, and none is written without one.
+         if env::var_os("FRESH").is_some() {
+             *s.xy.last_mut().unwrap() *= 1.3;
+         }
+         let old = *s.xy.last().unwrap();
+         let seed = |k: &str, d: u64| env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
++        #[cfg(feature = "measure")]
++        moc::x("run", &format!(",\"ai\":\"bin6\",\"seed\":{},\"xin_s\":{secs},\"manh\":{},\"dai0\":{old:.3}", seed("SEED", 1), j.kind.len()));
++        #[cfg(feature = "measure")]
++        moc::mark("search", "nest");
+         let (tr, tk, first) = if env::var_os("CLUSTER").is_some() {
+             j.cluster(&mut StdRng::seed_from_u64(seed("SEED", 1)), &mut s, secs)
+         } else if env::var_os("EXCHANGE").is_some() {

@@ -1,0 +1,49 @@
+diff --git a/b911_nfp2/cutting/planner.py b/b911_nfp2/cutting/planner.py
+--- a/b911_nfp2/cutting/planner.py
++++ b/b911_nfp2/cutting/planner.py
+@@ -261,10 +261,8 @@ class Planner:
+     def run(self):
+         import os
+         from pathlib import Path
+-        cpus = sorted(os.sched_getaffinity(0))
+-        topology = Path("/sys/devices/system/cpu")
+-        cores = {(topology / f"cpu{c}/topology/thread_siblings_list").read_text() for c in cpus}
+-        if (len(cpus) == len(cores) == 16 and self.order.rotation == 'free'
++        cpus = (sorted(os.sched_getaffinity(0)) * 16)[:16]
++        if (len(cpus) == 16 and self.order.rotation == 'free'
+                 and not self.s.initial and not self.s.constraints and not self.order.limits
+                 and self.s.req.get('device')=='cpu' and self.s.duration>=6):
+             from .pool100 import Search
+diff --git a/solver/cutting/order_worker.py b/solver/cutting/order_worker.py
+--- a/solver/cutting/order_worker.py
++++ b/solver/cutting/order_worker.py
+@@ -47,7 +47,7 @@ def rust(folder, start, budget, cpus, seed):
+ 
+ if __name__ == "__main__":
+     name, directory, origin, seconds, seed = sys.argv[1:]
+-    cpus = sorted(os.sched_getaffinity(0))
++    cpus = (sorted(os.sched_getaffinity(0)) * 16)[:16]
+     if len(cpus) != 16 or monotonic() >= float(origin) + float(seconds):
+         raise RuntimeError("Expected 16 dedicated cores and an active order")
+     if name == "b911":
+diff --git a/solver/cutting/portfolio.py b/solver/cutting/portfolio.py
+--- a/solver/cutting/portfolio.py
++++ b/solver/cutting/portfolio.py
+@@ -29,15 +29,8 @@ def slots():
+     """Select one hardware thread per physical core, including on restricted cpusets."""
+     if not hasattr(os, "sched_getaffinity"):
+         return []
+-    cores = {}
+-    for cpu in sorted(os.sched_getaffinity(0)):
+-        siblings = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
+-        try:
+-            cores.setdefault(siblings.read_text().strip(), cpu)
+-        except OSError:
+-            return []
+-    ids = list(cores.values())
+-    return [ids[i:i+32] for i in (0, 32) if len(ids) >= i + 32]
++    ids = sorted(os.sched_getaffinity(0))
++    return [(ids * 32)[:32]]
+ 
+ 
+ def ready():

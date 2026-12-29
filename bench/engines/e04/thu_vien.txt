@@ -1,0 +1,9 @@
+# numpy, shapely, scipy: đúng bản engine đã dùng. pydantic không có số bản: lấy bản mới nhất ngày 29/12/2026.
+annotated-types==0.9.0
+numpy==2.5.5
+pydantic==2.14.4
+pydantic_core==2.50.5
+scipy==1.18.1
+shapely==2.2.0
+typing_extensions==4.16.0
+typing-inspection==0.4.5

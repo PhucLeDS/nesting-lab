@@ -1,0 +1,576 @@
+diff --git a/algorithms/main_solver/algorithm.py b/algorithms/main_solver/algorithm.py
+--- a/algorithms/main_solver/algorithm.py
++++ b/algorithms/main_solver/algorithm.py
+@@ -19,6 +19,7 @@ trusted: core.check judges every layout here before it is used."""
+ 
+ import functools
+ import multiprocessing
++import moc_do  # measure
+ import os
+ import queue
+ import subprocess
+@@ -468,6 +469,7 @@ class Run:
+         self.process.wait()
+         self.thread.join()
+         self.process.stdout.close()
++        self.moc_r.xong(dai1=self.length if self.length < 1e18 else None, duoc=self.useful, hong=self.invalid)  # measure
+ 
+ 
+ class Race:
+@@ -509,9 +511,11 @@ class Race:
+         length = min((n for n, _ in starts), default=float("inf"))
+         text = way.text(limit, round(left, 3), self.seed, worker, layouts)
+         try:
++            moc_r = moc_do.dong("run", ai=name, tho=worker, xin_s=left, so_dau=len(starts), dai0=length if length < 1e18 else None)  # measure
+             self.runs[worker] = Run(
+                 name, self.tools[name], way, text, self.inbox, length
+             )
++            self.runs[worker].moc_r = moc_r  # measure
+         except OSError:
+             self.strike(name)
+ 
+@@ -613,6 +617,7 @@ class Race:
+                 run.invalid, run.useful, self.strikes[run.name] = 0, True, 0
+             else:
+                 run.invalid += 1
++                moc_do.x("refused", ai=run.name, dai=length)  # measure
+             # A check of 20 kits takes a while, and a program may send many layouts.
+             if cancel() or time.monotonic() > self.end:
+                 break
+@@ -703,6 +708,7 @@ def nest_marker(
+     sets = sets_of(ratio)
+     kits = Counter(sets.values())
+     best, slowest = None, 0.0
++    moc_k = [0, 0.0, 0]  # measure
+ 
+     def measure(items):
+         """The length of a whole and valid marker, otherwise None."""
+@@ -710,6 +716,7 @@ def nest_marker(
+         clock = time.monotonic()
+         errors, found = check_marker(data, items, mode, angles)
+         slowest = max(slowest, time.monotonic() - clock)
++        moc_k[0] += 1; moc_k[1] += time.monotonic() - clock; moc_k[2] += bool(errors or found != kits)  # measure
+         return None if errors or found != kits else marker_length(items)
+ 
+     def keep(items):
+@@ -757,6 +764,7 @@ def nest_marker(
+         if left > 0 and not cancel() and not race.done() and start_is_built():
+             # start returns the locks first, in the order given, but rounded.
+             whole = lambda items: keep([*locks, *items[len(locks) :]])
++            moc_do.route("fallback", True)  # measure
+             reference.nest_marker(
+                 data, ratio, mode, angles, max_length, locks, left, whole, stop
+             )
+@@ -775,4 +783,5 @@ def nest_marker(
+         fall_back(cancel)
+     if best is None:  # start may give up early, and the programs may just be slow
+         race.go(cancel, lambda: slowest, race.end)
++    moc_do.x("check", so=moc_k[0], ms=1000 * moc_k[1], hong=moc_k[2])  # measure
+     return best and best[1]
+diff --git a/algorithms/main_solver/engine/apart.hpp b/algorithms/main_solver/engine/apart.hpp
+--- a/algorithms/main_solver/engine/apart.hpp
++++ b/algorithms/main_solver/engine/apart.hpp
+@@ -146,6 +146,7 @@ struct Apart {
+       if (sum >= bound)
+         break;
+     }
++    MOC_GIA(sum >= bound); // measure
+     return sum;
+   }
+   // Overlap of a piece with all others where it stands.
+@@ -171,6 +172,7 @@ struct Apart {
+   vector<Spot> spots;
+   // Only the part of the cloth where the middle of the piece is `reach` or less from x.
+   void scan(int i, bool ai, size_t most, float x, float reach) {
++    MOC_DEM(LINES, 1); // measure
+     constexpr int pitch = Table::pitch;
+     const float lx = max(items[i].w, x - reach), ly = items[i].h, right = min(len - items[i].w, x + reach);
+     const int kx = max(1, int(lround((right - lx) / pitch)) + 1), ky = max(1, int(lround((wide - 2 * ly) / pitch)) + 1);
+@@ -255,12 +257,15 @@ struct Apart {
+   bool move(int i) {
+     const Item &p = items[i];
+     constexpr float reach = 48;
++    MOC_TRONG(ORDER); // measure
+     gather(i, s.a[i], s.x[i], s.y[i], reach);
+     const float before = price(s.x[i], s.y[i], 1e30f);
+     if (before <= 0)
+       return false;
+     Spot best{before, s.x[i], s.y[i], s.a[i] != 0};
++    MOC_VAO(NEAR); // measure
+     best.v = descend(i, best.x, best.y, before, 8, 1.5f);
++    MOC_LAM(const float moc_a = best.v); // measure
+     spots.clear();
+     const bool both = p.turn && !even[p.form];
+     if (best.v > 0) {
+@@ -269,6 +274,7 @@ struct Apart {
+       const float low = p.w, high = len - p.w;
+       const bool whole = high - low < 4 * span;
+       const float mid = whole ? len / 2 : rng() % 2 ? s.x[i] : low + (high - low) * float(rng() / 4294967296.);
++      MOC_VAO(ANYWHERE); // measure
+       scan(i, s.a[i], 8, mid, whole ? len : span);
+       if (both)
+         scan(i, !s.a[i], 8, mid, whole ? len : span);
+@@ -281,6 +287,7 @@ struct Apart {
+       if (spots.size() > 4)
+         spots.resize(4);
+     }
++    MOC_VAO(COARSE); // measure
+     for (auto &c : spots) {
+       if (best.v <= 0)
+         break;
+@@ -290,10 +297,14 @@ struct Apart {
+       if (c.v < best.v)
+         best = c;
+     }
++    MOC_VAO(FINE); // measure
++    MOC_LAM(const float moc_b = best.v); // measure
+     if (best.v > 0) {
+       gather(i, best.a, best.x, best.y, reach);
+       best.v = descend(i, best.x, best.y, best.v, 1, .1f);
+     }
++    MOC_DOI(before, moc_a, moc_a, moc_b, best.v); // measure
++    MOC_VAO(PLACE); // measure
+     if (best.v >= before)
+       return false;
+     s.x[i] = best.x, s.y[i] = best.y, s.a[i] = best.a;
+@@ -302,6 +313,7 @@ struct Apart {
+   }
+   // The cheapest place in the whole cloth, whatever stood there before.
+   void insert(int i) {
++    MOC_TRONG(BUILD); // measure
+     const Item &p = items[i];
+     spots.clear();
+     scan(i, s.a[i], 12, len / 2, len);
+@@ -328,6 +340,7 @@ struct Apart {
+       w[k] = d[k] > 0 ? min(1e6f, w[k] * (1.05f + up * d[k])) : max(1.f, w[k] * .95f);
+   }
+   void begin() {
++    MOC_TRONG(MEASURE_ALL); // measure
+     clampAll();
+     fill(weight.begin(), weight.end(), 1.f);
+     for (int i = 0; i < n; ++i)
+@@ -336,6 +349,7 @@ struct Apart {
+   // Move pieces until nothing overlaps, or the best state is `patience` rounds old. Ends in the
+   // best state and returns its overlap, the sum of all depths in mm.
+   template <class Done> double separate(int patience, Clock::time_point until, Done done) {
++    MOC_TRONG(ROUND); // measure
+     double best = total();
+     State keep = s;
+     vector<int> turnOf;
+@@ -350,6 +364,7 @@ struct Apart {
+           if (sum > 0)
+             turnOf.push_back(i);
+         }
++      MOC_DEM(ROUNDS, 1); // measure
+       shuffle(turnOf.begin(), turnOf.end(), rng);
+       for (int i : turnOf) {
+         if (Clock::now() >= until)
+@@ -363,9 +378,13 @@ struct Apart {
+         if (now <= 0 || (now < 30 && done()))
+           return 0;
+       }
++      MOC_VAO(REWEIGH); // measure
+       reweigh();
++      MOC_VAO(ROUND); // measure
+     }
++    MOC_VAO(RESTORE); // measure
+     s = std::move(keep);
++    MOC_VAO(ROUND); // measure
+     return best;
+   }
+ };
+@@ -444,7 +463,11 @@ struct Skeleton {
+     };
+     aim();
+     for (int fails = 0; Clock::now() < until;) {
++      MOC_THU(moc_t, "nest", "large", L); // measure
+       const double loss = search.separate(50, until, [] { return false; });
++      MOC_SO(moc_t, "con_chong", loss); // measure
++      MOC_THO(moc_t, "duoc", loss < 3 ? "true" : "false"); // measure
++      MOC_XONG(moc_t); // measure
+       if (loss < 3) { // so little goes away later
+         cores.insert(cores.begin(), {s, right()}), fails = 0;
+         if (cores.size() > 5)
+@@ -506,7 +529,10 @@ struct Skeleton {
+         search.get(search.s, v), e.fit = z.startFit(v, W);
+         return good = race.press(e, 18);
+       };
++      MOC_THU(moc_t, "nest", "all", L); // measure
+       search.separate(50, until, press);
++      MOC_THO(moc_t, "duoc", good ? "true" : "false"); // measure
++      MOC_XONG(moc_t); // measure
+       if (good || press()) {
+         v = race.top, won = true, fails = 0;
+         continue;
+diff --git a/algorithms/main_solver/engine/nest.cpp b/algorithms/main_solver/engine/nest.cpp
+--- a/algorithms/main_solver/engine/nest.cpp
++++ b/algorithms/main_solver/engine/nest.cpp
+@@ -16,6 +16,7 @@
+ #include <random>
+ #include <tuple>
+ #include <vector>
++#include "moc.hpp" // measure
+ using namespace std;
+ using Clock = chrono::steady_clock;
+ constexpr double pi = 3.14159265358979323846, inf = 1.e25;
+@@ -134,7 +135,9 @@ void solve(Solver &s, const vector<vector<Pose>> &starts, double limit, unsigned
+   for (auto &p : s.shapes)
+     if (p.count && p.h > W + .002)
+       return; // no cloth is long enough
++  MOC_MARK("setup", "nest"); // measure
+   s.prepare();
++  MOC_VAO(BUILD); // measure
+   Solver::Race race(s, limit, seed);
+   for (auto &v : starts)
+     race.keep(v, false);
+@@ -146,10 +149,14 @@ void solve(Solver &s, const vector<vector<Pose>> &starts, double limit, unsigned
+   // a quick round goes first.
+   Skeleton skeleton(race, seed);
+   double pack = .15 * chrono::duration<double>(deadline - Clock::now()).count();
++  MOC_MARK("skeleton", "nest"); // measure
++  MOC_VAO(PLAN); // measure
+   if (pack > 4)
+     skeleton.run(2), pack -= 2;
+   skeleton.run(pack);
++  MOC_MARK("race", "nest"); // measure
+   race.run();
++  MOC_MARK("race_end", "idle"); // measure
+ }
+ // Input, mm: W limit seconds seed style | K, then count turn m x1 y1 .. xm ym per type | P locked
+ // pieces "type half x y" | B layouts to start from, each N and N lines like that, locked ones first.
+@@ -157,6 +164,7 @@ void solve(Solver &s, const vector<vector<Pose>> &starts, double limit, unsigned
+ // and its pieces, "E" closes the output.
+ int main() {
+   ios::sync_with_stdio(false);
++  MOC_TRONG_LOI("nest", SETUP); // measure
+   cin.tie(nullptr);
+   double limit, seconds;
+   unsigned seed;
+@@ -208,5 +216,6 @@ int main() {
+     if (!pieces(v))
+       return 1;
+   solve(s, starts, limit, seed, style);
++  MOC_XA(); // measure
+   cout << "E" << endl;
+ }
+diff --git a/algorithms/main_solver/engine/nfp.hpp b/algorithms/main_solver/engine/nfp.hpp
+--- a/algorithms/main_solver/engine/nfp.hpp
++++ b/algorithms/main_solver/engine/nfp.hpp
+@@ -289,6 +289,8 @@ struct Tables {
+   const Table &get(int a, int b, bool half) {
+     auto &t = made[(size_t(a) * forms.size() + b) * 2 + half];
+     if (!t) {
++      MOC_TRONG(NFP); // measure
++      MOC_DEM(PAIRS_BUILT, 1); // measure
+       t = make_unique<Table>(forms[a], forms[b], half);
+       ++count, bytes += 2 * (t->v.size() + t->coarse[0].size());
+     }
+diff --git a/algorithms/main_solver/engine/race.hpp b/algorithms/main_solver/engine/race.hpp
+--- a/algorithms/main_solver/engine/race.hpp
++++ b/algorithms/main_solver/engine/race.hpp
+@@ -57,6 +57,7 @@ struct Race {
+     if (far >= best - 1e-7)
+       return;
+     best = far, top = std::move(v);
++    MOC_X("best", ",\"ai\":\"nest\",\"tu\":\"" + std::string(moc::TEN[moc::L.viec]) + "\",\"dai\":" + moc::so_json(best)); // measure
+     if (!print || (limit > 0 && best > limit + .002))
+       return;
+     cout << "M " << setprecision(17) << best << " " << top.size() << "\n";
+@@ -81,7 +82,14 @@ struct Race {
+   // Press into the present cloth. True when the layout is valid.
+   bool press(Entry &e, int rounds) {
+     e.fit.len = L, e.fit.width = W;
++    MOC_THU(moc_t, "nest", "press", L); // measure
++    MOC_LAM(const int moc_v = moc::L.viec); // measure
++    MOC_VAO(SMOOTH); // measure
+     e.loss = smooth(e.fit, rounds);
++    MOC_LAM(moc::L.sang(moc::L.loi, moc_v)); // measure
++    MOC_SO(moc_t, "con_chong", e.loss); // measure
++    MOC_THO(moc_t, "duoc", e.loss ? "false" : "true"); // measure
++    MOC_XONG(moc_t); // measure
+     if (!e.loss)
+       keep(poses(e.fit), true);
+     return !e.loss;
+@@ -89,9 +97,11 @@ struct Race {
+   bool done() const { return expired() || best <= floor + .01; }
+   // Another length for all. A layout that fits at once leads to the next length.
+   void retarget() {
++    MOC_TRONG(PLAN); // measure
+     for (bool again = true; again && !done();) {
+       again = false;
+       L = max(floor, best * (1 - cut));
++      MOC_X("target", ",\"dai\":" + moc::so_json(L) + ",\"cat\":" + moc::so_json(cut)); // measure
+       vector<Entry> old;
+       swap(old, pool);
+       Entry first;
+@@ -110,6 +120,8 @@ struct Race {
+   }
+   // Repair a layout on the raster until it is some mm shorter, then press it.
+   bool repair() {
++    MOC_TRONG(PATCH); // measure
++    MOC_THU(moc_t, "nest", "patch", L); // measure
+     const auto &cloth = cloths[rng() % cloths.size()];
+     const bool leader = pool.empty() || rng() % 3 == 0;
+     const Entry *from = leader ? nullptr : &pool[rng() % pool.size()];
+@@ -128,6 +140,8 @@ struct Race {
+       while (since(start) < time && !expired())
+         if (patch.work(20))
+           v = patch.poses(), patch.begin(), shorter = true;
++      MOC_THO(moc_t, "duoc", shorter ? "true" : "false"); // measure
++      MOC_XONG(moc_t); // measure
+       if (!shorter)
+         return false;
+     }
+@@ -142,8 +156,12 @@ struct Race {
+       return false;
+     auto &e = *min_element(pool.begin(), pool.end(), [](auto &a, auto &b) { return a.rank() < b.rank(); });
+     ++e.visits;
++    MOC_TRONG(POLISH); // measure
++    MOC_THU(moc_t, "nest", "polish", L); // measure
++    MOC_SO(moc_t, "con_chong", e.loss); // measure
+     if (!Polish(z, *kit, unsigned(rng())).run(e.fit, e.loss, 1.))
+       return false;
++    MOC_THO(moc_t, "duoc", "true"); // measure
+     keep(poses(e.fit), true);
+     return true;
+   }
+diff --git a/algorithms/main_solver/place.cpp b/algorithms/main_solver/place.cpp
+--- a/algorithms/main_solver/place.cpp
++++ b/algorithms/main_solver/place.cpp
+@@ -1,5 +1,6 @@
+ // Part A of the MAIN solver: put the pieces down one by one, as far left as they go, then search
+ // for a better order. Reads one problem from stdin and prints every shorter layout at once.
++#include "moc.hpp" // measure
+ #include "place_columns.hpp"
+ #include "place_strips.hpp"
+ #include <chrono>
+@@ -327,6 +328,7 @@ struct Search {
+   }
+ 
+   void show(const vector<Placed> &s, double length) {
++    MOC_X("best", ",\"ai\":\"place\",\"tu\":\"" + std::string(moc::TEN[moc::L.viec]) + "\",\"dai\":" + moc::so_json(length)); // measure
+     printf("M %.17g %zu\n", length, s.size());
+     for (const Placed &q : s)
+       printf("%d %d %.17g %.17g\n", q.type, q.half, q.x, q.y);
+@@ -335,6 +337,7 @@ struct Search {
+ 
+   // Slides a draft together on the real outlines and prints it when it is the shortest so far.
+   void finish(Draft &d) {
++    MOC_TRONG(SLIDE); // measure
+     vector<Placed> s = p.locks;
+     s.insert(s.end(), d.held.begin(), d.held.end());
+     s.insert(s.end(), d.poses.begin(), d.poses.end());
+@@ -374,6 +377,7 @@ struct Search {
+   // A layout with the big pieces in columns, moved together on the real outlines, and the others
+   // around them. No cost when there is none.
+   Draft columns() {
++    MOC_TRONG(ROWS); // measure
+     Columns stacks(p.W, rng);
+     vector<Columns::Item> items;
+     for (int i = 0; i < int(p.types.size()); ++i) {
+@@ -495,6 +499,8 @@ struct Search {
+       return;
+     }
+     const double weights[] = {0, .3, 1}, noise = p.seed > 1 ? .2 : 0;
++    MOC_MARK("first", "nest"); // measure
++    MOC_VAO(BUILD); // measure
+     for (double dead : weights)
+       for (int key = 0; key < 5; ++key) {
+         trial.plan = {sorted(key, noise), dead};
+@@ -506,10 +512,14 @@ struct Search {
+       }
+     // Two families from here on: `now` changes the order of all pieces, `stacked` keeps the big
+     // ones in columns. The shorter one gets most of the time.
++    MOC_MARK("first_end", "nest"); // measure
++    MOC_VAO(DISRUPT); // measure
+     Draft stacked;
+     if (p.locks.empty() && !expired())
+       stacked = columns();
+     for (long step = 0; !expired(); ++step) {
++      MOC_DEM(ROUNDS, 1); // measure
++      MOC_VAO(DISRUPT); // measure
+       const bool open = stacked.length < now.length * 1.05;
+       if (open && step % 60 == 59) {
+         Draft d = columns();
+@@ -527,12 +537,14 @@ struct Search {
+ 
+ int main() {
+   ios::sync_with_stdio(false);
++  MOC_TRONG_LOI("place", SETUP); // measure
+   Search s;
+   if (!s.p.read(cin)) {
+     fputs("bad input\n", stderr);
+     return 2;
+   }
+   s.run();
++  MOC_XA(); // measure
+   puts("E");
+   return 0;
+ }
+diff --git a/algorithms/main_solver/plan.py b/algorithms/main_solver/plan.py
+--- a/algorithms/main_solver/plan.py
++++ b/algorithms/main_solver/plan.py
+@@ -13,6 +13,7 @@ put end to end and pressed as one, which is one more column for the integer prog
+ 
+ import functools
+ import itertools
++import moc_do  # measure
+ import math
+ import threading
+ import time
+@@ -313,6 +314,7 @@ class Pool:
+             LinearConstraint(np.hstack([no, yes]), 1, max(MARKERS, len(self.order))),
+         ]
+         while len(out) < count:
++            moc_c = moc_do.dong("pick", ten="milp")  # measure
+             found = milp(
+                 np.hstack([cost[use] / unit, setup * yes]),
+                 integrality=np.ones(2 * n),
+@@ -320,6 +322,7 @@ class Pool:
+                 constraints=rules,
+                 options=dict(time_limit=1, mip_rel_gap=2e-4),
+             )
++            moc_c.xong(so_cot=n)  # measure
+             if found.x is None:
+                 break
+             x = np.round(found.x[:n]).astype(int)
+@@ -394,6 +397,7 @@ def make_plans(
+             pool.tries[i] += 1
+             pool.busy.append(i)
+         way = functools.partial(nest_marker, workers=workers, seed=seed)
++        moc_n = moc_do.dong("nest", ai="race", bo=int(pool.kits[i].sum()), phoi=[int(k) for k in pool.kits[i]], xin_s=budget, kieu="tiep" if start else "moi", dai0=marker_length(start) if start else None, xin_luong=workers, lan=seed)  # measure
+         if elsewhere:
+             way = functools.partial(way, elsewhere=True)
+         try:
+@@ -415,10 +419,12 @@ def make_plans(
+             return
+         with lock:
+             pool.learn(i, out)
++            moc_n.xong(dai1=out.get("length"), luc_s=out.get("found_at"))  # measure
+ 
+     lock = threading.RLock()
+     for key, ready in (known or {}).items():
+         nest(pool.row([dict(key).get(s, 0) for s in pool.order]), 1, ready=ready)
++    moc_do.mark("queue", "plan")  # measure
+     if not (first := pool.queue()):
+         return []
+     queue = [i for i in first if i not in pool.done]
+@@ -430,6 +436,7 @@ def make_plans(
+     size = each * pool.pieces / 100  # core seconds for one try
+     team = max(1, min(TEAM, here, int(size[first].mean() / WAIT)))
+     teams = [(team + (k < here % team), False) for k in range(here // team)] + away
++    moc_do.x("budget", giay_100_manh=each, doi=team, so_doi=len(teams), tien_trinh=here, hang=len(queue), so_cot=len(pool.kits), noi=close - begin)  # measure
+ 
+     def left():
+         """Until the markers of the best plan are pressed. While there are too few plans,
+@@ -454,9 +461,11 @@ def make_plans(
+             budget = rest / max(1, round(rest * workers / worth))
+             nest(i, budget, workers, elsewhere=elsewhere)
+ 
++    moc_do.mark("tries", "nest")  # measure
+     with ThreadPoolExecutor(len(teams)) as threads:
+         list(threads.map(lane, teams))
+ 
++    moc_do.mark("tries_end", "plan")  # measure
+     def press_plan(until):
+         """Go on with every marker of the best plan, all of them side by side."""
+         best = pool.plans(1, setup=SHARE)
+@@ -499,14 +508,20 @@ def make_plans(
+     seams = JOIN * GO_ON * seconds
+     if seams < 0.6 * SEAM:
+         seams = 0
++    moc_do.mark("press", "nest")  # measure
+     press_plan(end - seams)
++    moc_do.mark("press_end", "plan")  # measure
+     if seams:
+         team = max(1, min(TEAM, here))
+         squads = [(team, False)] * (here // team) + away
+         with ThreadPoolExecutor(len(squads)) as threads:
++            moc_do.mark("seams", "nest")  # measure
+             list(threads.map(press_seams, squads))
++            moc_do.mark("seams_end", "plan")  # measure
+         if end - time.monotonic() > SEAM / 2:  # nothing more to join
++            moc_do.mark("press_more", "nest")  # measure
+             press_plan(end)
++    moc_do.mark("certify", "certify")  # measure
+     out = [
+         finish(data, pool, plan, which, mode, angles, limits, margin, begin)
+         for plan, which in choose(pool, count)
+diff --git a/core/jobs.py b/core/jobs.py
+--- a/core/jobs.py
++++ b/core/jobs.py
+@@ -3,6 +3,7 @@ background jobs. No rule lives here, check.py decides what is valid."""
+ 
+ import json
+ import logging
++import moc_do  # measure
+ import math
+ import os
+ import threading
+@@ -90,6 +91,7 @@ def read_json(text):
+ 
+ def ready(data, settings):
+     """The checked input, or an error that names the piece that can never fit."""
++    moc_do.mark("read", "read")  # measure
+     data = load(data)
+     room = data["W"] - settings.margin.bottom - settings.margin.top
+     need(room > 0, "Hai biên cộng lại đã hết khổ vải. Hãy giảm biên.")
+@@ -437,6 +439,7 @@ def solve_plan(data, settings, seconds, tell, cancel, known=None):
+                 wait = max(AGAIN, seconds / 20)  # each of them is a megabyte or two
+                 if not over.is_set():
+                     plans = polished(plans, settings.given(), gone)
++                    moc_do.plan("kept", plans[0]["metrics"]["fabric"] * 1000, plans[0]["metrics"]["efficiency"], [[sum(m["ratio"].values()), sum(m["spreads"])] for m in plans[0]["metrics"]["markers"]])  # measure
+                     tell(kept=dict(plans=plans, note=""))
+ 
+     aside = threading.Thread(target=put_aside, daemon=True)
+@@ -446,6 +449,7 @@ def solve_plan(data, settings, seconds, tell, cancel, known=None):
+     finally:
+         over.set()
+         aside.join(5)
++        moc_do.mark("exit", "idle")  # measure
+ 
+ 
+ def planned(data, settings, seconds, tell, cancel, done):
+@@ -454,7 +458,9 @@ def planned(data, settings, seconds, tell, cancel, done):
+     `done` collects the best marker of every ratio. When the machine is taken away in
+     the middle, the next one gets it back and goes on from there."""
+     begin, limits, rules = time.monotonic(), settings.given(), settings.rules()
++    moc_do.mark("planned", "plan")  # measure
+     own = planner(ALGORITHM, data, limits, rules["margin"])
++    moc_do.route("own", bool(own))  # measure
+     nest, steps = algorithm(ALGORITHM) if own else solver(), []
+ 
+     def step(ratio):
+@@ -498,6 +504,7 @@ def planned(data, settings, seconds, tell, cancel, done):
+             if length >= best or check_marker(data, placed, **rules)[0]:
+                 return
+             best, done[key] = length, items
++            moc_do.x("so_do", ai="race", id=str(key), bo=sum(ratio.values()), dai=length)  # measure
+             row.update(length=length / 1000, efficiency=100 * area / length / data["W"])
+             live = dict(ratio=ratio, length=length, placements=placed)
+             tell(steps=steps, live={**live, "efficiency": row["efficiency"]})
+@@ -532,12 +539,16 @@ def planned(data, settings, seconds, tell, cancel, done):
+     left = max(1, seconds - (time.monotonic() - begin))  # the first planner loads scipy
+     if own:  # it tries smaller markers by itself
+         rest = dict(seconds=left, count=PLANS, cancel=cancel, known=dict(done))
++        moc_do.mark("search", "plan")  # measure
+         found = own(data, watched, limits, **rest, **rules)
++        moc_do.mark("search_end", "certify")  # measure
+         plans = [p for p in found if not p["errors"]]
+         # Stopped early, or too little time for three: core.plan always finds whole ones.
+         if not plans or (len(plans) < PLANS and not cancel()):
+             seen = [signature(p) for p in plans]
++            moc_do.mark("extra", "nest")  # measure
+             more = attempt(limits, 1 if cancel() else min(20, 0.2 * seconds))
++            moc_do.mark("extra_end", "certify")  # measure
+             plans += [p for p in more if signature(p) not in seen]
+     else:
+         plans = attempt(limits, left)
+@@ -563,6 +574,7 @@ def planned(data, settings, seconds, tell, cancel, done):
+             "Tăng chiều dài bàn cắt hoặc thời gian tính."
+         )
+     plans = polished(plans, limits, time.monotonic() - begin)
++    moc_do.plan("certify", plans[0]["metrics"]["fabric"] * 1000, plans[0]["metrics"]["efficiency"], [[sum(m["ratio"].values()), sum(m["spreads"])] for m in plans[0]["metrics"]["markers"]])  # measure
+     return dict(plans=plans, note=shortage(data, plans, limits, steps, cancel()))
+ 
+ 

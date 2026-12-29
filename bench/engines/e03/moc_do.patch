@@ -1,0 +1,510 @@
+diff --git a/backend/core/nester.py b/backend/core/nester.py
+--- a/backend/core/nester.py
++++ b/backend/core/nester.py
+@@ -2,6 +2,7 @@
+ from __future__ import annotations
+ 
+ import json
++import moc_do  # measure
+ import os
+ import platform
+ import subprocess
+@@ -119,6 +120,7 @@ def light(v: list) -> list:
+     return v if len(v) <= MANY else _fewer(tuple(map(tuple, v)))
+ 
+ 
++@moc_do.quanh("nest", vao=lambda inst, items, seconds, threads=1, *a, **k: dict(ai="nest", bo=len({i.set_no for i in items}), xin_s=seconds, xin_luong=threads, kieu="tiep" if all(i.at for i in items) else "moi"), ra=lambda n: dict(dai0=n.length * n.efficiency / n.history[0][1] if n.history else None, dai1=n.length, cong=n.spent), k="nest")  # measure
+ def nest(inst: dict, items: list[Item], seconds: float, threads: int = 1, seed: int = 1, on_best=None,
+          stop: threading.Event | None = None, table: float | None = None, until: float | None = None) -> Nested:
+     """Xếp cho sơ đồ ngắn nhất có thể trong thời gian cho phép. Mọi chi tiết đã có `at` thì xếp tiếp từ đó.
+@@ -304,6 +306,7 @@ def vertices(inst: dict, item: Item) -> list[list[float]]:
+     return [[x + s * a, y + s * b] for a, b in inst["pieces"][item.piece]["vertices"]]
+ 
+ 
++@moc_do.quanh("solve_plans", ra=lambda r: dict(so=len(r)), k="plan_call")  # measure
+ def solve_plans(order: list[int], max_sets: int, cost: dict[tuple, float], *, max_markers=4, marker_cost=0.0, spread_cost=0.0,
+                 max_layers=0, top=20, seconds=2.0, threads=4, wait=20.0) -> list[dict]:
+     """Các kế hoạch khớp đúng đơn, tốn ít nhất đứng đầu: [{"cost": mm, "markers": [(số lớp, tổ hợp)]}].
+diff --git a/backend/core/optimizer.py b/backend/core/optimizer.py
+--- a/backend/core/optimizer.py
++++ b/backend/core/optimizer.py
+@@ -9,6 +9,7 @@ from __future__ import annotations
+ import itertools
+ import logging
+ import math
++import moc_do  # measure
+ import os
+ import threading
+ import time
+@@ -395,6 +396,7 @@ class Optimizer:
+             if sum(c) > self.K or n.length > self.table or c in found and found[c].length <= n.length:
+                 return
+             found[c], when[c] = n, time.monotonic()
++            moc_do.x("so_do", ai="nest2", id=str(c), bo=sum(c), dai=n.length)  # measure
+             if c not in self.nested or n.length < self.nested[c].length:  # cho người dùng xem trước
+                 self.emit({"type": "marker", "ratio": dict(zip(self.sizes, c)), "length_mm": n.length, "efficiency": n.efficiency, "at": [i.at for i in n.items], "items": n.items})
+ 
+@@ -408,6 +410,7 @@ class Optimizer:
+             if self.left() < until:
+                 return
+             raw, t = found[c], time.monotonic()
++            moc_s = moc_do.dong("settle", bo=sum(c), dai0=raw.length)  # measure
+             try:
+                 n = nest(self.inst, raw.items, 0.4, 1, self.opt.seed, table=self.table, until=self.latest())
+             except EngineError as e:
+@@ -415,10 +418,12 @@ class Optimizer:
+                 n = None
+             if not n or n.length > min(self.table, raw.length * 1.002):
+                 if not self.sound(c, raw):
++                    moc_s.xong(nhan=False)  # measure
+                     log.warning("bỏ sơ đồ %s của bộ giải thứ hai", c)
+                     return
+                 n = replace(raw, spent=0.0)
+             slow = max(slow, time.monotonic() - t)
++            moc_s.xong(nhan=True, dai1=n.length)  # measure
+             with self.lock:
+                 old = self.nested.get(c)
+                 if old and old.length <= n.length:
+@@ -501,6 +506,7 @@ class Optimizer:
+             if silent.is_set() or not cut.is_set():
+                 break
+         ex.shutdown(wait=False)
++        moc_do.mark("settle", "polish")  # measure
+         self.step("bo_giai_thu_hai")
+         take()
+ 
+@@ -559,6 +565,7 @@ class Optimizer:
+                 self.run_batch([(c, max(1, T // len(todo))) for c in todo[k:k + T]], seconds, stoppable)
+             self.predict()
+             self.report()
++        moc_do.mark("nest_open", "nest")  # measure
+         self.emit({"type": "phase", "name": "hieu_chinh", "count": len(units)})
+         nest_units(units, min(1.5, slot), stoppable=len(self.rough) == len(units))  # chưa có bản dự phòng thì phải xếp xong lượt đầu mới dừng được
+         two = bool(SECOND) and not self.opt.fixed and has_second()  # nó tự xếp lấy sơ đồ một bộ, nên bước mở đầu chỉ cần đủ để có kế hoạch dự phòng
+@@ -579,12 +586,15 @@ class Optimizer:
+                                   size=self.sizes[c.index(1)], best_length_mm=self.nested[c].length, table_mm=self.table)
+         self.step("mo_dau")
+         if two:
++            moc_do.mark("nest2", "nest")  # measure
+             self.second_source()
++            moc_do.mark("nest2_end", "plan")  # measure
+             self.step("nhan_so_do")
+         if not two or not self.stop.is_set() and self.left() > 1 + 2.5 * self.report_s:  # không kịp thì lần chốt vẫn tự lấy đủ ba phương án từ những gì đã có
+             self.ensure_three()
+         self.step("du_ba_phuong_an")
+         # Giai đoạn 1: thử nhiều tổ hợp, mỗi tổ hợp một luồng. Bộ giải thứ hai đã chạy thì vẫn thử thêm một ít, vì có đơn nó chọn sai số bộ.
++        moc_do.mark("try_mixes", "nest")  # measure
+         slot = float(np.clip(total * 0.07, 2, 15))
+         left = self.left()
+         if left > 0.6 * total:  # mở đầu chậm, hoặc bộ giải thứ hai bị bỏ giữa chừng: vẫn dành ít nhất một phần tư giờ còn lại để thử
+@@ -614,6 +624,7 @@ class Optimizer:
+         self.step("thu_to_hop")
+         # Giai đoạn 2: dồn luồng cho kế hoạch tốt nhất, giải lại sau mỗi đợt.
+         self.dead = 0
++        moc_do.mark("polish", "polish")  # measure
+         mark, mark_t = self.best_fabric(), time.monotonic()  # mỗi đợt dài 12% giờ: đơn 600 giây mà chờ có 45 giây thì một đợt không khá hơn là bỏ phí phần còn lại
+         while self.dead < 3 and self.left() > 1.5 and not self.stop.is_set():
+             now = self.best_fabric()
+@@ -638,6 +649,7 @@ class Optimizer:
+                 self.report_soon()
+         self.settle_report()
+         self.step("xep_ky")
++        moc_do.mark("certify", "certify")  # measure
+         self.emit({"type": "phase", "name": "chot", "count": 3})
+         out = self.report(final=True)
+         self.step("chot")
+@@ -730,6 +742,7 @@ class Optimizer:
+                 used.append(other)
+                 out.append({**self.plan_result(chosen[0], other, self.layers), "boxes": k >= 2, "note": "cùng phối cỡ với phương án 1, khác bố cục"})
+         self.name(out)
++        moc_do.plan("certify" if final else "search", out[0]["metrics"]["fabric_m"] * 1000, out[0]["metrics"]["efficiency"], [[sum(q["ratio"].values()), q["layers"]] for q in out[0]["metrics"]["markers"]])  # measure
+         self.emit({"type": "plans", "final": final, "plans": out})
+         return out
+ 
+diff --git a/backend/run.py b/backend/run.py
+--- a/backend/run.py
++++ b/backend/run.py
+@@ -1,5 +1,6 @@
+ """Chạy một đơn hàng từ dòng lệnh: python -m backend.run data/228.json --giay 60 [--che-do tu_do] [--ra ket_qua.json]"""
+ import argparse
++import moc_do  # measure
+ import sys
+ import time
+ 
+@@ -22,7 +23,9 @@ def main():
+     ap.add_argument("--ra")
+     ap.add_argument("-v", action="store_true")
+     a = ap.parse_args()
++    moc_do.mark("read", "read")  # measure
+     inst = read_input(a.file)
++    moc_do.mark("read_end", "plan")  # measure
+     opt = Options(mode=a.che_do, max_layers=a.max_lop, max_sets=a.max_bo, table=a.ban_cat, seconds=a.giay, **({"threads": a.luong} if a.luong else {}))
+     t, lead = time.time(), None
+ 
+@@ -48,7 +51,9 @@ def main():
+         print(f"{a.file.split('/')[-1]:24s} {p['name']:20s} {'OK ' if r['valid'] else 'SAI'} {m['efficiency']:.3f}%  {m['fabric_m']:.2f} m  " + recipe(m, True) + ("" if r["valid"] else "  " + "; ".join(r["errors"][:2])), flush=True)
+     print(f"xong sau {time.time() - t:.1f}s, đã xếp {len(o.nested)} tổ hợp, công {o.done_work:.0f} ({o.rate:.2f} mỗi luồng-giây)")
+     if a.ra and plans:
++        moc_do.mark("write", "write")  # measure
+         write_result(a.ra, plans[0]["result"])
++        moc_do.mark("exit", "idle")  # measure
+     return 0 if ok and len(plans) >= 3 else 1
+ 
+ 
+diff --git a/engine/src2/dong.hpp b/engine/src2/dong.hpp
+--- a/engine/src2/dong.hpp
++++ b/engine/src2/dong.hpp
+@@ -304,6 +304,7 @@ struct Dong {
+ 
+     // Ghi nốt, báo xong rồi tắt tiến trình ngay, không đợi các luồng tính. Giữ khóa ghi tới khi tắt nên không có dòng nào sau "done".
+     [[noreturn]] void ket() {
++        MOC_XA(); // measure
+         kh_ra.lock();
+         nhip(true);
+         TerminateProcess(GetCurrentProcess(), 0);
+diff --git a/engine/src2/main.cpp b/engine/src2/main.cpp
+--- a/engine/src2/main.cpp
++++ b/engine/src2/main.cpp
+@@ -76,6 +76,8 @@ struct ViecSD {
+         std::lock_guard<std::mutex> l(kh);
+         if (co && T.L >= tot.L - 1e-7)
+             return false;
++        MOC_LAM(int moc_bo = 0; for (int moc_x : r) moc_bo += moc_x); // measure
++        MOC_X("best", ",\"ai\":\"nest2\",\"bo\":" + std::to_string(moc_bo) + ",\"dai0\":" + moc::so_json(co ? tot.L : NAN) + ",\"dai1\":" + moc::so_json(T.L)); // measure
+         tot = T;
+         co = true;
+         lan++;
+@@ -111,9 +113,12 @@ struct Chinh {
+     // Kiểm một thế xếp trước khi nhận: nằm trong khổ vải (dung sai 1e-6 mm) và không hai miếng nào chồng nhau.
+     bool kiem(const ViecSD &v, const TheXep &T) const {
+         dem_kiem++;
++        MOC_TRONG(REAL_EDGES); // measure
++        MOC_DEM(REAL_CHECKS, 1); // measure
+         if (kiem0(v, T))
+             return true;
+         dem_bac++;
++        MOC_DEM(REAL_FAILED, 1); // measure
+         return false;
+     }
+ 
+@@ -239,6 +244,7 @@ struct Chinh {
+ 
+     // Hết giờ khi chưa tới đoạn ghi: giữ bản đã ghi và thoát ngay, không đợi các luồng.
+     [[noreturn]] void het_gio_ngoai() {
++        MOC_XA(); // measure
+         if (D.bat)
+             D.ket();
+         printf("%.2fs het gio khi chua xong chang, giu ban da ghi\n", gio());
+@@ -276,6 +282,7 @@ struct Chinh {
+                            }
+                            return true;
+                        }())) {
++                    MOC_XA(); // measure
+                     int k = -1;
+                     double lat = 0;
+                     {
+@@ -313,6 +320,15 @@ struct Chinh {
+                             tm[k]->co_kd = true;
+                         }
+                     }
++                    MOC_DONG(moc_n, "nest"); // measure
++                    MOC_LAM(int moc_bo = 0; for (int moc_x : v.r) moc_bo += moc_x); // measure
++                    MOC_CHU(moc_n, "ai", "nest2"); // measure
++                    MOC_SO(moc_n, "id", k); // measure
++                    MOC_SO(moc_n, "bo", moc_bo); // measure
++                    MOC_SO(moc_n, "lop", v.n); // measure
++                    MOC_SO(moc_n, "xin_s", lat); // measure
++                    MOC_CHU(moc_n, "kieu", tm[k]->co_rieng ? "tiep" : "moi"); // measure
++                    MOC_SO(moc_n, "dai0", tm[k]->co_rieng ? tm[k]->rieng.L : NAN); // measure
+                     double b0 = gio();
+                     dh.han = std::min(h2, b0 + lat);
+                     {
+@@ -348,6 +364,9 @@ struct Chinh {
+                         tinh();
+                     {
+                         std::lock_guard<std::mutex> l(kh);
++                        MOC_SO(moc_n, "dai1", tm[k]->co_rieng ? tm[k]->rieng.L : NAN); // measure
++                        MOC_SO(moc_n, "patch_tries", tm[k]->so_va); // measure
++                        MOC_SO(moc_n, "patch_ok", tm[k]->so_va_ok); // measure
+                         double g1 = gio();
+                         v.da_dung += g1 - b0 - lat;
+                         dang[k]--;
+@@ -805,6 +824,13 @@ struct Chinh {
+                     Tim T(X, q, v.S);
+                     TheXep D;
+                     bool co = false;
++                    MOC_DONG(moc_n, "nest"); // measure
++                    MOC_LAM(int moc_bo = 0; for (int moc_x : v.r) moc_bo += moc_x); // measure
++                    MOC_CHU(moc_n, "ai", "nest2"); // measure
++                    MOC_SO(moc_n, "id", c); // measure
++                    MOC_SO(moc_n, "bo", moc_bo); // measure
++                    MOC_SO(moc_n, "xin_s", lat); // measure
++                    MOC_CHU(moc_n, "kieu", "khoi"); // measure
+                     double b0 = gio(), c0 = cpu_luong();
+                     T.lat(
+                         false,
+@@ -823,6 +849,7 @@ struct Chinh {
+                         [&]() { return std::min(1.0, (gio() - b0) / lat); }, h2);
+                     if (this->D.bat)
+                         this->D.cong(v.r, cpu_luong() - c0);
++                    MOC_SO(moc_n, "dai1", co ? D.L : NAN); // measure
+                     if (co && kiem(v, D)) {
+                         std::lock_guard<std::mutex> l(kh);
+                         v.doi(D);
+@@ -849,6 +876,7 @@ struct Chinh {
+             }
+         }
+         const KH &k = ks[tot];
++        MOC_X("choice", ",\"chon\":" + std::to_string(k.so) + ",\"gia_m\":" + moc::so(gt / 1e3) + ",\"gia_dau_m\":" + moc::so(g0 / 1e3) + ",\"ke_hoach\":" + std::to_string(ks.size()) + ",\"khoi\":" + std::to_string(nu.size()) + ",\"lan_do\":" + std::to_string(dem)); // measure
+         if (k.so)
+             vs = tao(kq[k.so].sd);
+         printf("%.2fs %zu ke hoach, %zu khoi, %d lan chay (lat %.2fs): chon ke hoach %d, gia %.0f (ke hoach dau %.0f)", gio(), ks.size(), nu.size(), dem, lat,
+@@ -935,6 +963,7 @@ struct Chinh {
+         P.U = std::min(max_bo, std::max(1, tt.bo));
+         P.Amax = max_dai * 0.84;
+         P.han = std::min(1.0, han * 0.02);
++        MOC_MARK("plan", "plan"); // measure
+         P.chay();
+         vector<std::unique_ptr<ViecSD>> vs;
+         double h1 = han - tt.pC * (han - gio());
+@@ -1006,9 +1035,11 @@ struct Chinh {
+             if (!co) {
+                 som = tao(P.kq[0].sd);
+                 dung_du = true;
++                MOC_MARK("hold", "nest"); // measure
+                 giai_tap(som, gio(), gio() + 0.15 * (han - gio()), true);
+                 dung_du = false;
+             }
++            MOC_MARK("blocks", "plan"); // measure
+             chon_ke_hoach(P.kq, vs, gio() + tt.pN * (han - gio()));
+             // Sơ đồ nào pha chọn không tìm được thế thì lấy bản giữ chỗ.
+             for (auto &v : vs)
+@@ -1023,6 +1054,7 @@ struct Chinh {
+                         }
+         }
+         // Pha chính: xếp các sơ đồ của kế hoạch đã chọn.
++        MOC_MARK("main", "nest"); // measure
+         giai_tap(vs, gio(), h1, true);
+         // Vẫn có sơ đồ vượt bàn: hạ Amax, lập lại kế hoạch và giải lại. Lần cuối mỗi sơ đồ chỉ một bộ, không thể ngắn hơn nữa.
+         for (int lan = 0; lan < 4; lan++) {
+@@ -1065,6 +1097,7 @@ struct Chinh {
+         in("nho", vs);
+         // Pha cuối: nối sơ đồ ngắn thành sơ đồ dài, rồi nén các mối nối tới hết giờ.
+         if (tt.pC > 0) {
++            MOC_MARK("join", "nest"); // measure
+             auto vd = ghep_dai(vs);
+             in("ghep", vd);
+             giai_tap(vd, gio(), han, true);
+diff --git a/engine/src2/tim.hpp b/engine/src2/tim.hpp
+--- a/engine/src2/tim.hpp
++++ b/engine/src2/tim.hpp
+@@ -283,6 +283,7 @@ struct Tim {
+ 
+     // Xáo: đổi chỗ t.hoan cặp miếng có diện tích gần nhau, lấy từ nhóm miếng lớn. Mục đích là thoát khỏi thế đang kẹt.
+     void xao() {
++        MOC_TRONG(DISRUPT); // measure
+         if (theo_S.empty()) {
+             theo_S.resize(X.N);
+             for (int i = 0; i < X.N; i++)
+@@ -321,11 +322,14 @@ struct Tim {
+         TheXep C;
+         // Lát trước hết giờ giữa chừng thì làm tiếp, không xếp lại từ đầu.
+         if (kd_q < 0) {
++            MOC_TRONG(SETUP); // measure
+             X.khoi_tao(L0);
+             kd_q = 0;
+         }
+         for (int &q = kd_q; q < 200; q++) {
++            MOC_THU(moc_t, "nest2", "moi", X.L); // measure
+             double e = X.gls(t.cho, C, t.ptc);
++            MOC_SO(moc_t, "con_chong", e); // measure
+             X.nap(C);
+             TheXep D = C;
+             if (X.sau_tot < 4 * t.elp && X.nen(D, 30, 25, e > 0) && nop(D)) {
+@@ -339,6 +343,7 @@ struct Tim {
+             // Mãi không gỡ được có thể vì các miếng vừa khít khổ vải: lần thứ 4 bật chế độ khít rồi xếp lại, lần thứ 41 thì thôi khít.
+             if (q == 3 || q == 40) {
+                 X.dat_khit(q == 3);
++                MOC_TRONG(SETUP); // measure
+                 X.khoi_tao(L0);
+             }
+         }
+@@ -385,6 +390,7 @@ struct Tim {
+             // V = lời giải chung cộng phần dời của mình. Miếng nào mình đổi góc thì lấy góc của D.
+             TheXep V = T;
+             so_va++;
++            MOC_TRONG(PATCH); // measure
+             for (int i = 0; i < X.N; i++) {
+                 V.x[i] += D.x[i] - goc.x[i];
+                 V.y[i] += D.y[i] - goc.y[i];
+@@ -415,6 +421,7 @@ struct Tim {
+     // tien: phần thời gian của sơ đồ đã dùng, 0 tới 1.
+     template <class A, class B, class C_>
+     void lat(bool, A lay, B nop, C_ tien, double) {
++        MOC_TRONG_LOI("nest2", PLAN); // measure
+         TheXep tot, C;
+         // Xuất phát từ thế ghép sẵn: nén các mối nối trước.
+         if (am && (co_kd || lay(rieng))) {
+@@ -463,11 +470,13 @@ struct Tim {
+                     z += X.rng.u();
+                 z = fabs(z - 3) * 1.41 * t.lech;
+                 size_t k = std::min(be.size() - 1, (size_t)(z * be.size()));
++                MOC_TRONG(SETUP); // measure
+                 X.nap(be[k].second);
+                 X.L = be_L;
+                 tu_be = true;
+             } else {
+                 double d = std::min(std::max(buoc, t.dk), 0.03);
++                MOC_TRONG(SETUP); // measure
+                 X.nap(rieng);
+                 X.L = rieng.L;
+                 co_lai(rieng.L * (1 - d));
+@@ -478,11 +487,17 @@ struct Tim {
+             if (tu_be && X.rng.u() < t.px)
+                 xao();
+             // Gỡ chồng. Phần chồng còn lại đủ nhỏ thì nén; chia_nhom giữ cứng phần không đổi để bài toán nén nhỏ hơn.
++            MOC_THU(moc_t, "nest2", tu_be ? "tu be" : "co", X.L); // measure
+             double e = X.gls(t.cho, C, t.ptc), d = 1 - be_L / rieng.L;
++            MOC_SO(moc_t, "con_chong", e); // measure
++            MOC_SO(moc_t, "dai0", rieng.L); // measure
+             TheXep D = C;
+             if (t.cb)
+                 X.chia_nhom(goc, D);
+             bool ok = X.sau_tot < t.elp && X.nen(D, e > 0 ? 15 : 20, 12, e > 0);
++            MOC_THO(moc_t, "duoc", ok ? "true" : "false"); // measure
++            MOC_SO(moc_t, "dai1", ok ? D.L : NAN); // measure
++            MOC_XONG(moc_t); // measure
+             X.nhom.clear();
+             bool ban_sao = ok && fabs(D.L - rieng.L) < 0.05; // ra lại đúng thế cũ
+             // Ngắn hơn không đáng kể: vẫn nhận, nhưng tính như hỏng để lần sau đổi cách thử.
+diff --git a/engine/src2/xep.hpp b/engine/src2/xep.hpp
+--- a/engine/src2/xep.hpp
++++ b/engine/src2/xep.hpp
+@@ -12,6 +12,7 @@
+ #endif
+ #include <windows.h>
+ #include "hinh.hpp"
++#include "moc.hpp" // measure
+ #include <array>
+ #include <chrono>
+ #include <functional>
+@@ -147,6 +148,8 @@ struct Kho {
+     const Cap *lay(int a, int b, int s) {
+         size_t c = chi(a, b, s);
+         std::call_once(co_cap[c], [&]() {
++            MOC_TRONG(NFP); // measure
++            MOC_DEM(PAIRS_BUILT, 1); // measure
+             auto p = std::make_unique<Cap>();
+             // Vùng cấm là A (+) (-B). B xoay 180 độ chính là -B, nên khi s = 1 thì dùng thẳng B.
+             vector<P2> C = L[b].P;
+@@ -790,6 +793,7 @@ struct BoXep {
+     // Tính lại độ sâu chồng mọi cặp và các tổng. tat_ca = false: chỉ tính lại các cặp có miếng vừa dời.
+     void tinh_chong(bool tat_ca = true) {
+         DO(0);
++        MOC_LAM(moc::Trong moc_t(tat_ca ? moc::MEASURE_ALL : moc::PLACE)); // measure
+         if (tat_ca) {
+             std::fill(ov.begin(), ov.end(), 0.f);
+             doi.assign(N, 1);
+@@ -835,6 +839,7 @@ struct BoXep {
+ 
+     // Giá của miếng i tại (x, y): tổng chồng nhân trọng số với các hàng xóm có sẵn trong hx. Vượt cat thì dừng sớm.
+     float chi_phi(int i, int ri, float x, float y, float cat = 1e30f) {
++        MOC_GIA(false); // measure
+         const float *lm = &lam[(size_t)i * N], *cc = &cs[(size_t)i * N];
+         float s = 0, a, b;
+         for (int j : hx) {
+@@ -1000,6 +1005,7 @@ struct BoXep {
+                 }
+             }
+             dh.viec += nh * 25.0;
++            MOC_GIA(lap == 0 && can > fcat); // measure
+             // Cắt sớm: dù mỗi cặp bớt được rc mm thì giá vẫn cao hơn fcat.
+             if (lap == 0 && can > fcat) {
+                 x = cx;
+@@ -1494,8 +1500,10 @@ struct BoXep {
+     bool chuyen(int i, bool toan_cuc, bool bat_buoc = false) {
+         dem_nuoc++;
+         DO(6);
++        MOC_LAM(moc::Trong moc_c(bat_buoc ? moc::L.viec : moc::ORDER)); // measure
+         hang_xom(i, px[i], py[i], 0);
+         float f0 = bat_buoc ? 1e30f : chi_phi(i, rot[i], px[i], py[i]);
++        MOC_LAM(if (f0 <= 0) moc::dem(moc::MOVES, 1)); // measure
+         if (f0 <= 0)
+             return false;
+         uv.clear();
+@@ -1509,6 +1517,7 @@ struct BoXep {
+             else
+                 this->quet(i, r, a, b);
+         };
++        MOC_LAM(if (!bat_buoc) moc::L.sang(moc::L.loi, toan_cuc || 4 * R >= L ? moc::ANYWHERE : moc::NEAR)); // measure
+         if (toan_cuc || 4 * R >= L) {
+             quet(i, rot[i], 0, (float)L);
+             if (M[i].tu_do)
+@@ -1524,6 +1533,7 @@ struct BoXep {
+                 quet(i, r, x - R, x + R);
+             }
+         }
++        MOC_LAM(if (!bat_buoc) moc::L.sang(moc::L.loi, moc::FINE)); // measure
+         std::sort(uv.begin(), uv.end(), [](const UngVien &a, const UngVien &b) { return a.f < b.f; });
+         float bf = f0, bx = px[i], by = py[i];
+         int br = rot[i];
+@@ -1537,6 +1547,8 @@ struct BoXep {
+                 by = y;
+             }
+         }
++        MOC_LAM(if (!bat_buoc) moc::L.sang(moc::L.loi, moc::COARSE)); // measure
++        MOC_LAM(const float moc_a = bf); // measure
+         for (auto &u : uv) {
+             if (bf <= 0)
+                 break;
+@@ -1551,6 +1563,8 @@ struct BoXep {
+                 br = u.r;
+             }
+         }
++        MOC_LAM(if (bat_buoc) moc::dem(moc::MOVES, 1); else moc::doi(f0, f0, f0, f0 - (moc_a - bf), bf)); // measure
++        MOC_LAM(if (!bat_buoc) moc::L.sang(moc::L.loi, moc::PLACE)); // measure
+         if (bf < f0) {
+             px[i] = bx;
+             py[i] = by;
+@@ -1635,6 +1649,7 @@ struct BoXep {
+     // cho_max: số lượt liền nhau không giảm được 2% thì thôi. p_toan_cuc: xác suất một lần dời quét cả sơ đồ.
+     // Trả 0 chưa phải là hợp lệ: chồng dưới NG bị bỏ qua, phải qua nen() rồi kiểm lại.
+     double gls(int cho_max, TheXep &S, double p_toan_cuc = 0.0) {
++        MOC_TRONG(ROUND); // measure
+         double tot = 1e300, moc = 1e300;
+         int cho = 0, lui = 0;
+         vector<int> ds;
+@@ -1660,6 +1675,7 @@ struct BoXep {
+                 if (so_lui == 0 || lui >= so_lui)
+                     return tot;
+                 moc = tot;
++                MOC_VAO(RESTORE); // measure
+                 for (int i = 0; i < N; i++) {
+                     px[i] = (float)S.x[i];
+                     py[i] = (float)S.y[i];
+@@ -1668,7 +1684,9 @@ struct BoXep {
+                 tinh_chong();
+                 cho = 0;
+             }
++            MOC_VAO(REWEIGH); // measure
+             cap_nhat_trong_so();
++            MOC_VAO(ROUND); // measure
+             // ds: các miếng còn chồng, theo thứ tự ngẫu nhiên.
+             ds.clear();
+             for (int i = 0; i < N; i++) {
+@@ -1687,6 +1705,7 @@ struct BoXep {
+                     break;
+             }
+             dem_quet++;
++            MOC_DEM(ROUNDS, 1); // measure
+             tinh_chong(false);
+         }
+     }
+@@ -2040,6 +2059,7 @@ struct BoXep {
+     // Gỡ nốt chồng rồi nén chiều dài bằng nhiều bước buoc_lp. r0: tầm dịch của bước đầu, mm; con_chong: thế đưa vào còn chồng.
+     // Trả true nếu S thành thế hợp lệ, S.L là chiều dài thật. Trả false thì S vẫn bị đổi, nên nơi gọi phải đưa bản sao vào.
+     bool nen(TheXep &S, double r0, int max_buoc, bool con_chong) {
++        MOC_TRONG(LP); // measure
+         TheXep T = S, tot;
+         bool co = false;
+         double Lt = 1e300;

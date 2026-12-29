@@ -1,0 +1,636 @@
+diff --git a/finals/engine/crates/sparrow/src/eval/sep_evaluator.rs b/finals/engine/crates/sparrow/src/eval/sep_evaluator.rs
+--- a/finals/engine/crates/sparrow/src/eval/sep_evaluator.rs
++++ b/finals/engine/crates/sparrow/src/eval/sep_evaluator.rs
+@@ -75,6 +75,8 @@ impl<'a> SampleEvaluator for SeparationEvaluator<'a> {
+             &mut should_stop,
+         );
+ 
++        #[cfg(feature = "measure")]
++        if stopped_during_surrogate_check { crate::moc::gia(true); }
+         match stopped_during_surrogate_check {
+             true => SampleEval::Invalid,
+             false => {
+@@ -85,6 +87,8 @@ impl<'a> SampleEvaluator for SeparationEvaluator<'a> {
+                     &mut should_stop,
+                 );
+ 
++                #[cfg(feature = "measure")]
++                crate::moc::gia(stopped_during_precise_check);
+                 match stopped_during_precise_check {
+                     true => SampleEval::Invalid,
+                     false if self.collector.len() == n_ignored_hazards => {
+diff --git a/finals/engine/crates/sparrow/src/lib.rs b/finals/engine/crates/sparrow/src/lib.rs
+--- a/finals/engine/crates/sparrow/src/lib.rs
++++ b/finals/engine/crates/sparrow/src/lib.rs
+@@ -6,6 +6,8 @@ use jagua_rs::Instant;
+ use numfmt::{Formatter, Precision, Scales};
+ use std::sync::LazyLock;
+ 
++#[cfg(feature = "measure")]
++pub mod moc;
+ pub mod optimizer;
+ pub mod quantify;
+ pub mod sample;
+diff --git a/finals/engine/crates/sparrow/src/optimizer/compress.rs b/finals/engine/crates/sparrow/src/optimizer/compress.rs
+--- a/finals/engine/crates/sparrow/src/optimizer/compress.rs
++++ b/finals/engine/crates/sparrow/src/optimizer/compress.rs
+@@ -113,7 +113,11 @@ pub fn compression_phase(
+             if kn.lns_n > 0 && (kn.raster_n == 0 || rand::RngExt::random::<bool>(&mut sep.rng)) { Mode::Lns } else { Mode::Raster }
+         } else { Mode::Plain };
+         let t_att = Instant::now();
++        #[cfg(feature = "measure")]
++        let mut moc_t = crate::moc::thu("marker", "compress", next_width);
+         let res = attempt_to_compress(sep, &best_sol, step, term, sol_listener, mode);
++        #[cfg(feature = "measure")]
++        { moc_t.tho("duoc", res.is_some()); drop(moc_t); crate::moc::vao(crate::moc::PLAN); }
+         if mode != Mode::Plain { super::structure::STRUCT_ATTEMPT_NS.fetch_add(t_att.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed); }
+         match res {
+             Some(compacted_sol) => {
+@@ -148,14 +152,22 @@ fn attempt_to_compress(sep: &mut Separator, init_sol: &SPSolution, r_shrink: f32
+     use std::sync::atomic::Ordering::Relaxed;
+     use super::structure as st;
+     // Restore to the initial solution and width
++    #[cfg(feature = "measure")]
++    crate::moc::vao(crate::moc::RESTORE);
+     sep.change_strip_width(init_sol.strip_width(), None).ok()?;
+     sep.rollback(init_sol, None);
+ 
+     // Shrink the container by the provided amount at a random position
++    #[cfg(feature = "measure")]
++    crate::moc::vao(crate::moc::SETUP);
++    #[cfg(feature = "measure")]
++    crate::moc::dem(crate::moc::SHRINKS, 1);
+     let new_width = init_sol.strip_width() * (1.0 - r_shrink);
+     let split_pos = sep.rng.random_range(0.0..sep.prob.strip_width());
+     sep.change_strip_width(new_width, Some(split_pos)).ok()?;
+ 
++    #[cfg(feature = "measure")]
++    crate::moc::vao(crate::moc::PLAN);
+     let finish = |sep: &mut Separator, sol_listener: &mut _| -> Option<SPSolution> {
+         let (compacted_sol, ot) = sep.separate(term, sol_listener);
+         match ot.get_total_loss() == 0.0 {
+diff --git a/finals/engine/crates/sparrow/src/optimizer/explore.rs b/finals/engine/crates/sparrow/src/optimizer/explore.rs
+--- a/finals/engine/crates/sparrow/src/optimizer/explore.rs
++++ b/finals/engine/crates/sparrow/src/optimizer/explore.rs
+@@ -93,8 +93,12 @@ pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionLi
+ 
+     while !term.kill() {
+         // Attempt to separate the current layout
++        #[cfg(feature = "measure")]
++        let mut moc_t = crate::moc::thu("marker", "explore", current_width);
+         let local_best = sep.separate(term, sol_listener);
+         let total_loss = local_best.1.get_total_loss();
++        #[cfg(feature = "measure")]
++        { moc_t.tho("duoc", total_loss == 0.0).so("con_chong", total_loss); drop(moc_t); crate::moc::vao(crate::moc::PLAN); }
+         if lns_pending && total_loss == 0.0 { super::structure::LNS_EXPL_OK.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+         lns_pending = false;
+         if let Some(path) = collog {
+@@ -141,6 +145,10 @@ pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionLi
+                 break;
+             }
+             info!("[EXPL] shrinking strip by {}%: {:.3} -> {:.3}", config.shrink_step * 100.0, current_width, next_width);
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::SETUP);
++            #[cfg(feature = "measure")]
++            crate::moc::dem(crate::moc::SHRINKS, 1);
+             match sep.change_strip_width_mode(next_width, &split_mode, split_log) {
+                 Err(_) => break,
+                 Ok(info) => {
+@@ -152,6 +160,8 @@ pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionLi
+                 }
+             }
+             last_eval_mark = sep.total_evals;
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::PLAN);
+             current_width = next_width;
+             infeas_sol_pool.clear();
+             pool_ids.clear();
+@@ -223,8 +233,16 @@ pub fn exploration_phase(sep: &mut Separator, sol_listener: &mut impl SolutionLi
+                 }
+                 infeas_sol_pool.clear();
+             } else {
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::RESTORE);
+                 sep.rollback(selected_sol, None);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::DISRUPT);
++                #[cfg(feature = "measure")]
++                crate::moc::dem(crate::moc::SWAPS, 1);
+                 let (l, w) = disrupt_solution(sep, config);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 lns = l; swaps = w;
+             }
+             lns_pending = lns;
+diff --git a/finals/engine/crates/sparrow/src/optimizer/mod.rs b/finals/engine/crates/sparrow/src/optimizer/mod.rs
+--- a/finals/engine/crates/sparrow/src/optimizer/mod.rs
++++ b/finals/engine/crates/sparrow/src/optimizer/mod.rs
+@@ -259,6 +259,10 @@ pub fn run_block(
+     let mut start_prob = build_start_prob(instance, &mut rng, spec.warm.as_ref())?;
+     if spec.presep && spec.warm.is_some() {
+         // KAS D8: the warm start may overlap; separate it (widening the strip by 4% per failed attempt)
++        #[cfg(feature = "measure")]
++        let mut moc_g = crate::moc::dong("start");
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::PLAN);
+         term.new_timeout(spec.explore + spec.compress);
+         let mut sep = Separator::new_with_pool(start_prob, next_rng(&mut rng), cfg.expl_cfg.separator_config, spec.pool.clone());
+         let mut ok = false;
+@@ -270,6 +274,8 @@ pub fn run_block(
+             let w = sep.prob.strip_width() * 1.04;
+             if sep.change_strip_width(w, None).is_err() { break; }
+         }
++        #[cfg(feature = "measure")]
++        { moc_g.chu("ai", "marker").tho("tiep", true).tho("duoc", ok).so("dai", sep.prob.strip_width()); drop(moc_g); }
+         if !ok { anyhow::bail!("presep: could not separate the warm start"); }
+         info!("[PRESEP] feasible start at width {:.3} after {:.2}s", sep.prob.strip_width(), t0.elapsed().as_secs_f32());
+         let el = t0.elapsed();
+@@ -277,14 +283,28 @@ pub fn run_block(
+         cfg.cmpr_cfg.time_limit = spec.compress.saturating_sub(el.saturating_sub(spec.explore));
+         start_prob = sep.prob;
+     }
++    #[cfg(feature = "measure")]
++    crate::moc::x("built", &format!(",\"ai\":\"marker\",\"tiep\":{},\"dai\":{:.3}", spec.warm.is_some(), start_prob.strip_width()));
++    #[cfg(feature = "measure")]
++    crate::moc::mark("explore", "nest");
++    #[cfg(feature = "measure")]
++    crate::moc::vao(crate::moc::PLAN);
+     let (expl_sep, final_explore_sol, p1) =
+         explore_stage(start_prob, &mut rng, &mut lis, &mut term, &cfg.expl_cfg, spec.pool.clone());
+     let t_expl = t0.elapsed();
+     structure::log_counters("explore");
++    #[cfg(feature = "measure")]
++    crate::moc::mark("compress", "nest");
++    #[cfg(feature = "measure")]
++    crate::moc::vao(crate::moc::PLAN);
+     let (cmpr_sol, p2) = compress_stage(
+         expl_sep.prob, &final_explore_sol, &mut rng, &mut lis, &mut term, &cfg.cmpr_cfg, spec.pool.clone());
+     structure::log_counters("compress");
+     lis.report(ReportType::Final, &cmpr_sol);
++    #[cfg(feature = "measure")]
++    crate::moc::mark("done", "nest");
++    #[cfg(feature = "measure")]
++    crate::moc::xa();
+     let hit_target = term.target_hit();
+ 
+     let mut prof = p1;
+diff --git a/finals/engine/crates/sparrow/src/optimizer/separator.rs b/finals/engine/crates/sparrow/src/optimizer/separator.rs
+--- a/finals/engine/crates/sparrow/src/optimizer/separator.rs
++++ b/finals/engine/crates/sparrow/src/optimizer/separator.rs
+@@ -124,7 +124,11 @@ impl Separator {
+             // KAS: P3a -- also honour the terminator inside the inner loop (was only checked per strike)
+             while n_iter_no_improvement < self.config.iter_no_imprv_limit && !term.kill() {
+                 let (loss_before, w_loss_before) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
++                #[cfg(feature = "measure")]
++                crate::moc::dem(crate::moc::ROUNDS, 1);
+                 sep_stats += self.move_items_multi();
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 let (loss, w_loss) = (self.ct.get_total_loss(), self.ct.get_total_weighted_loss(),);
+ 
+                 debug!("[SEP] [s:{n_strikes},i:{n_iter}] ( ) l: {} -> {}, wl: {} -> {}, (min l: {})", FMT().fmt2(loss_before), FMT().fmt2(loss), FMT().fmt2(w_loss_before), FMT().fmt2(w_loss), FMT().fmt2(min_loss));
+@@ -153,7 +157,11 @@ impl Separator {
+ 
+                 sol_listener.report_separation_progress(progress(n_iter + 1, min_loss));
+                 // Update the GLS weights
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::REWEIGH);
+                 self.ct.update_weights();
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLAN);
+                 n_iter += 1;
+             }
+ 
+@@ -164,7 +172,11 @@ impl Separator {
+                 // Substantial improvement, reset strike counter
+                 n_strikes = 0;
+             }
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::RESTORE);
+             self.rollback(&min_loss_sol.0, Some(&min_loss_sol.1));
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::PLAN);
+         }
+         let secs = start.elapsed().as_secs_f32();
+         self.total_evals += sep_stats.total_evals;
+@@ -198,6 +210,8 @@ impl Separator {
+     fn move_items_multi(&mut self) -> SepStats {
+         #[cfg(feature = "prof")]
+         let t_all = std::time::Instant::now();
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::SYNC);
+         let master_sol = self.prob.save();
+         #[cfg(feature = "prof")]
+         {
+@@ -213,6 +227,8 @@ impl Separator {
+         let step = |worker: &mut SeparatorWorker| -> SepStats {
+             #[cfg(feature = "prof")]
+             let t0 = std::time::Instant::now();
++            #[cfg(feature = "measure")]
++            let _moc_l = crate::moc::trong_loi("marker", crate::moc::SYNC);
+             worker.load(&master_sol, ct);
+             #[cfg(feature = "prof")]
+             let t1 = std::time::Instant::now();
+@@ -230,6 +246,8 @@ impl Separator {
+             step(&mut self.workers[0])
+         } else {
+             let workers = &mut self.workers;
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::CHO);
+             let mut separate_multi = || -> SepStats { workers.par_iter_mut().map(|w| step(w)).sum() };
+             match self.thread_pool.as_ref() {
+                 Some(pool) => pool.install(separate_multi),
+@@ -242,6 +260,8 @@ impl Separator {
+         debug!("[MOD] optimizers w_o's: {:?}",self.workers.iter().map(|opt| opt.ct.get_total_weighted_loss()).collect_vec());
+ 
+         // Check what run yielded the best solution (lowest collision quantification)
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::SYNC);
+         let (best_sol, best_ct) = self.workers.iter_mut()
+             .min_by_key(|opt| OrderedFloat(opt.ct.get_total_weighted_loss()))
+             .map(|opt| (opt.prob.save(), &opt.ct))
+diff --git a/finals/engine/crates/sparrow/src/optimizer/worker.rs b/finals/engine/crates/sparrow/src/optimizer/worker.rs
+--- a/finals/engine/crates/sparrow/src/optimizer/worker.rs
++++ b/finals/engine/crates/sparrow/src/optimizer/worker.rs
+@@ -36,6 +36,8 @@ impl SeparatorWorker {
+     /// Algorithm 5 from https://doi.org/10.48550/arXiv.2509.13329
+     pub fn move_items(&mut self) -> SepStats {
+         // Collect all colliding items in a random order
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::ROUND);
+         let candidates = self.prob.layout().placed_items().keys()
+             .filter(|pk| self.ct.get_loss(*pk) > 0.0)
+             .filter(|pk| !crate::is_pinned(self.prob.layout().placed_items()[*pk].item().idx()))
+@@ -62,6 +64,8 @@ impl SeparatorWorker {
+                 let item = self.prob.layout().placed_items()[pk].item();
+ 
+                 // Create an 'evaluator' to perform collision detection and collision quantification of the samples during the search
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ORDER);
+                 let evaluator = SeparationEvaluator::new(self.prob.layout(), item, pk, &self.ct);
+ 
+                 // Perform the search for a better position for the item
+@@ -71,7 +75,11 @@ impl SeparatorWorker {
+                 let (new_dt, _eval) = best_sample.expect("search_placement should always return a sample");
+ 
+                 // Move the item to the new position
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLACE);
+                 self.move_item(pk, new_dt);
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ROUND);
+                 total_moves += 1;
+                 total_evals += n_evals;
+             }
+diff --git a/finals/engine/crates/sparrow/src/sample/search.rs b/finals/engine/crates/sparrow/src/sample/search.rs
+--- a/finals/engine/crates/sparrow/src/sample/search.rs
++++ b/finals/engine/crates/sparrow/src/sample/search.rs
+@@ -68,6 +68,10 @@ pub fn search_placement_ext(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, m
+         best_samples.report(dt, eval);
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_a = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::NEAR); }
+     //Perform the focussed sampling
+     if let Some(focussed_sampler) = focussed_sampler {
+         for _ in 0..sample_config.n_focussed_samples {
+@@ -112,6 +116,10 @@ pub fn search_placement_ext(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, m
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_b = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::ANYWHERE); }
+     //Perform the container-wide sampling
+     if let Some(container_sampler) = container_sampler {
+         for _ in 0..(sample_config.n_container_samples - (n_contact + n_void).min(sample_config.n_container_samples)) {
+@@ -121,6 +129,10 @@ pub fn search_placement_ext(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, m
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    let moc_c = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::COARSE); }
+     //Refine some of the best random samples to a local minimum in two steps:
+ 
+     //1. Do a first refinement of all 'best samples' using coordinate descent
+@@ -130,11 +142,19 @@ pub fn search_placement_ext(l: &Layout, item: &Item, ref_pk: Option<PItemKey>, m
+     }
+ 
+ 
++    #[cfg(feature = "measure")]
++    let moc_d = best_samples.best();
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::FINE); }
+     //2. Take the best one and do an even finer coordinate descent refinement
+     let final_sample = best_samples.best().map(|s|
+         refine_coord_desc(s, &mut evaluator, final_refine_cd_config(item), rng)
+     );
+ 
++    #[cfg(feature = "measure")]
++    let moc_g = |s: &Option<(DTransformation, SampleEval)>| match s { Some((_, SampleEval::Clear { loss } | SampleEval::Collision { loss })) => f64::from(*loss), _ => f64::INFINITY };
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::doi([&moc_a, &moc_b, &moc_c, &moc_d, &final_sample].map(moc_g)); }
+     debug!("[S] {} samples evaluated, final: {:?}",evaluator.n_evals(),final_sample);
+     (final_sample, evaluator.n_evals())
+ }
+diff --git a/finals/engine/marker/src/main.rs b/finals/engine/marker/src/main.rs
+--- a/finals/engine/marker/src/main.rs
++++ b/finals/engine/marker/src/main.rs
+@@ -54,6 +54,8 @@ impl SolutionListener for Out {
+     fn report(&mut self, r: ReportType, sol: &SPSolution) {
+         if matches!(r, ReportType::ExplFeas | ReportType::CmprFeas | ReportType::Final) && sol.strip_width() < self.best {
+             self.best = sol.strip_width();
++            #[cfg(feature = "measure")]
++            sparrow::moc::x("best", &format!(",\"ai\":\"marker\",\"dai\":{:.3}", self.best));
+             self.pending = Some(BlockLayout::from_solution(sol));
+         }
+         if self.last.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) { self.flush(); }
+@@ -61,6 +63,14 @@ impl SolutionListener for Out {
+ }
+ 
+ fn main() -> Result<()> {
++    #[cfg(feature = "measure")]
++    sparrow::moc::toi_da_thu(300);
++    #[cfg(feature = "measure")]
++    sparrow::moc::nhip_ghi(1_000_000_000);
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong_loi("marker", sparrow::moc::SETUP);
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("setup", "nest");
+     let mut s = String::new();
+     std::io::stdin().read_to_string(&mut s)?;
+     let job: Job = serde_json::from_str(&s)?;
+@@ -69,6 +79,8 @@ fn main() -> Result<()> {
+     let cfg = spec.sparrow_config();
+     let importer = Importer::new(cfg.cde_config, cfg.poly_simpl_tolerance, cfg.narrow_concavity_cutoff_ratio);
+     let inst = import_instance(&importer, &job.instance)?;
++    #[cfg(feature = "measure")]
++    sparrow::moc::x("run", &format!(",\"ai\":\"marker\",\"seed\":{},\"xin_s\":{:.2},\"luong_xin\":{},\"manh\":{},\"tiep\":{},\"avx2\":{}", job.seed, job.explore + job.compress, job.workers, inst.items.iter().map(|(_, q)| *q as u64).sum::<u64>(), job.warm.is_some(), cfg!(target_feature = "avx2")));
+     if let Some(w) = job.warm {
+         let lay = BlockLayout {
+             strip_width: w.strip_width,
+diff --git a/finals/server/core.py b/finals/server/core.py
+--- a/finals/server/core.py
++++ b/finals/server/core.py
+@@ -1,6 +1,7 @@
+ """Core model for the cutting-plan problem: input parsing, engine instance building, independent validation."""
+ 
+ from __future__ import annotations
++import moc_do  # measure
+ import json, math, os, subprocess, threading
+ from dataclasses import dataclass, field
+ from functools import lru_cache
+@@ -447,3 +448,4 @@ def choose_engine(base: str) -> str:
+ 
+ 
+ ENGINE = choose_engine(ENGINE)
++moc_do.route("engine", os.path.basename(ENGINE))  # measure
+diff --git a/finals/server/endgame.py b/finals/server/endgame.py
+--- a/finals/server/endgame.py
++++ b/finals/server/endgame.py
+@@ -4,6 +4,7 @@ Two markers usually carry about three quarters of the wasted fabric, and during
+ time this part gave +0.18 points of pooled efficiency (issue #79: 140 s, 8 cores, 10 orders x 2 seeds, 95 % CI 0.05 to 0.30, 15 of 20 pairs)."""
+ 
+ from __future__ import annotations
++import moc_do  # measure
+ import threading, time
+ from concurrent.futures import ThreadPoolExecutor
+ from .core import MarkerRun
+@@ -15,6 +16,7 @@ MIN_SECONDS = 15.0  # shorter than this the search uses the time better (not mea
+ 
+ def share(planner, wanted: float) -> float:
+     """Part of the planner's time for the endgame; 0 when the budget is short or there are too few cores to give one marker several."""
++    moc_do.route("endgame", planner.procs >= WORKERS and wanted * planner.budget >= MIN_SECONDS)  # measure
+     return wanted if planner.procs >= WORKERS and wanted * planner.budget >= MIN_SECONDS else 0.0
+ 
+ 
+@@ -62,7 +64,9 @@ def run(planner, seconds: float) -> int:
+         kill = threading.Timer(max(0.5, min(T + 2, end - time.time())), job.stop)
+         kill.start()
+         try:
++            moc_n = moc_do.nest("marker", bo=sum(n), phoi=list(n), xin_s=round(T, 2), kieu="tiep", cach="endgame", xin_luong=WORKERS, dai0=c.L)  # measure
+             found = job.run(planner.follower(key, n, flips)) if planner.on_layout else job.run()
++            moc_n.xong(dai1=found[0] if found else None, cat=job.stopped)  # measure
+         finally:
+             kill.cancel()
+         shorter = bool(found) and planner.accept(n, flips, found[1])
+diff --git a/finals/server/job.py b/finals/server/job.py
+--- a/finals/server/job.py
++++ b/finals/server/job.py
+@@ -1,6 +1,7 @@
+ """One optimisation job: its request, its live state (what the web app polls) and the controls the queue uses."""
+ 
+ from __future__ import annotations
++import moc_do  # measure
+ import time, uuid
+ from typing import Callable
+ from .core import MODES, Order
+@@ -77,6 +78,7 @@ class Job:
+ 
+     def note_efficiency(self, pct: float):
+         self.trace.append({"t": round(self.elapsed(), 1), "efficiency": round(pct, 3)})
++        moc_do.x("trace", hieu_suat=round(pct, 3))  # measure
+ 
+     def set_preview(self, counts: dict, length_mm: float, efficiency: float, placements: list, force: bool = False):
+         """The marker improved most recently (live view). At most one update per second unless forced."""
+diff --git a/finals/server/kinds/plan.py b/finals/server/kinds/plan.py
+--- a/finals/server/kinds/plan.py
++++ b/finals/server/kinds/plan.py
+@@ -1,6 +1,7 @@
+ """kind=plan: choose size mixes, nest them, then pick layers with an integer programme (three or more alternative plans)."""
+ 
+ from __future__ import annotations
++import moc_do  # measure
+ import time
+ from ..core import to_placements
+ from ..job import Job
+@@ -23,6 +24,7 @@ def finishing_time(budget: float) -> float:
+ 
+ def run(job: Job):
+     job.phase = PHASES[0][1]
++    moc_do.mark("plan_setup", "plan")  # measure
+     planner = Planner(
+         job.o,
+         job.mode,
+@@ -39,19 +41,27 @@ def run(job: Job):
+ 
+         pooled_run(planner, CFG["islands"], job)
+     else:
++        moc_do.mark("search", "nest")  # measure
+         planner.run()
++        moc_do.mark("search_end", "plan")  # measure
+     job.decisions = planner.decisions_report()
+     job.phase = "Chọn số lớp và kiểm tra"
+     usable = planner.usable()
+     job.say(f"Đã giác {planner.jobs} lượt, có {len(usable)} sơ đồ hợp lệ. Giải quy hoạch nguyên để chọn số lớp")
+     t = time.time()
++    moc_do.mark("layers", "plan")  # measure
+     picks = _choose_layer_assignments(planner, usable, max(0.5, min(3.0, 0.12 * (job.budget - job.elapsed()))))
++    moc_do.mark("layers_end", "plan")  # measure
+     choosing = time.time() - t
++    moc_do.mark("polish", "polish")  # measure
+     if picks and _polish(job, planner, usable, picks, choosing):
++        moc_do.mark("layers_again", "plan")  # measure
+         usable = planner.usable()
+         picks = _choose_again(job, planner, usable, picks)
+     if not picks:
+         raise Infeasible("Không ghép được các sơ đồ thành phương án đúng số lượng với giới hạn đã nhập.")
++    moc_do.plan("final", sum(usable[m].L * v for m, v in picks[0][1].items()), None, [[sum(m), v] for m, v in picks[0][1].items()])  # measure
++    moc_do.mark("certify", "certify")  # measure
+     for i, (objective, layers) in enumerate(picks):
+         job.plans.append(_plan_from_layers(job, planner, usable, i, objective, layers))
+     if len(picks) < MAX_PLANS:
+diff --git a/finals/server/pairs.py b/finals/server/pairs.py
+--- a/finals/server/pairs.py
++++ b/finals/server/pairs.py
+@@ -6,6 +6,7 @@ depends on the pieces only: it is computed once per order, in a thread of its ow
+ """
+ 
+ from __future__ import annotations
++import moc_do  # measure
+ import hashlib, json, random, threading, time
+ from types import SimpleNamespace
+ import numpy as np, shapely
+@@ -69,6 +70,7 @@ def _union(A, B):
+     return None
+ 
+ 
++@moc_do.quanh("pairs", ra=lambda kq: dict(cap=len(kq)))  # measure
+ def compute(o, seconds=20.0):
+     """{(size, i, j, r): (gain, (u, v), union outline)} over pieces i <= j of one size (indices of o.by_size[size]); r = 0 or 180 turns j.
+     gain = share of the two pieces' area saved in the hull. Stops after `seconds` with what it has."""
+diff --git a/finals/server/planner.py b/finals/server/planner.py
+--- a/finals/server/planner.py
++++ b/finals/server/planner.py
+@@ -11,6 +11,7 @@ sum(n_s * y) = order_s and minimum sum(L * y) is an integer programme. Good colu
+ """
+ 
+ from __future__ import annotations
++import moc_do  # measure
+ import itertools, json, math, os, random, threading, time
+ from dataclasses import dataclass
+ from typing import Iterator
+@@ -510,6 +511,7 @@ class Planner:
+         return w
+ 
+     # ---- accepting engine results
++    @moc_do.quanh("accept", vao=lambda self, n, flips, placed: dict(bo=sum(n)), ra=lambda kq: dict(ok=bool(kq)))  # measure
+     def accept(self, n, flips, placed):
+         """Exact length from f64 geometry; layouts that overlap more than the safety margin are refused."""
+         it = self.items(n, flips)
+@@ -522,12 +524,14 @@ class Planner:
+         ov, out = max_overlap(pl, self.o.W)
+         if ov > SAFE_OVERLAP or out > SAFE_OVERLAP:
+             self.last_err = f"overlap {ov:.4f} out {out:.4f}"
++            moc_do.x("refused", ai="marker", bo=sum(n), chong=ov, ra_mep=out)  # measure
+             return False
+         with self.lock:
+             if sum(n) == 1:
+                 self.remember(n, L, flips, placed, pl)
+             better = L < c.L - 1e-6
+             if better:
++                moc_do.x("so_do", ai="marker", id="-".join(map(str, n)), bo=sum(n), dai=L, cu=c.L if c.placed else None)  # measure
+                 c.L, c.flips, c.placed = L, flips, placed
+         if CFG["gap_cont"] and better:
+             self.gap_w(c)  # outside the lock, so that choose() finds it ready
+@@ -785,9 +789,12 @@ class Planner:
+                 if self.stop_flag or self.left() < 1:
+                     return
+                 try:
++                    moc_c = moc_do.dong("pick", ten="choose")  # measure
+                     kd, n, fl, warm, T = self.choose()
++                    moc_c.xong(kieu=kd, phoi=list(n), xin_s=round(T, 2))  # measure
+                 except Exception as e:  # a failed choice must not kill the worker: repeat the least tried mix instead
+                     self.expect = None
++                    moc_c.xong(loi=repr(e)[:80])  # measure
+                     self.last_err = repr(e)
+                     self.stats["choose_errors"] = self.stats.get("choose_errors", 0) + 1
+                     n = min(self.cand, key=lambda n: self.cols[n].runs if n in self.cols else 0)
+@@ -829,7 +836,9 @@ class Planner:
+             kill = threading.Timer(max(0.5, min(T + 8, self.left())), run.stop)
+             kill.start()
+             try:
++                moc_n = moc_do.nest("marker", bo=sum(n), phoi=list(n), xin_s=round(T, 2), kieu={"merge": "ghep", "cont": "tiep"}.get(kd, "moi"), cach="borrow" if bw else "pair" if pw else "plain", xin_luong=1, dai0=expect[0] if expect else None)  # measure
+                 res = run.run() if bw or not self.on_layout else run.run(self.follower(jid, n, fl))
++                moc_n.xong(dai1=res[0] if res else None, cat=run.stopped, cap=run.used if pw else None)  # measure
+             finally:
+                 kill.cancel()
+             if bw:
+@@ -989,6 +998,7 @@ class Planner:
+             u = self.total_area / (v * self.o.W)
+             if u > self.best_u + 1e-6:
+                 self.best_u = u
++                moc_do.plan(kd, v, 100 * u, [[sum(list(us)[i]), y] for i, y in _.items()], that=all(y % 1 == 0 for y in _.values()))  # measure
+                 if self.on_update:
+                     self.on_update(self, kd, n, u)
+ 
+@@ -1006,6 +1016,7 @@ class Planner:
+             t.join()
+         if self.fatal:
+             raise self.fatal
++        moc_do.mark("workers_end", "plan")  # measure
+         self.budget = total
+         self.shorten_missing()
+         us = self.usable()
+@@ -1023,7 +1034,9 @@ class Planner:
+ 
+                 replan(self, self.left(), endgame.WORKERS)
+             else:
++                moc_do.mark("endgame", "nest")  # measure
+                 endgame.run(self, self.left())
++                moc_do.mark("endgame_end", "plan")  # measure
+         return self
+ 
+     def start_pairs(self):
+@@ -1090,6 +1103,7 @@ class Planner:
+                 run.stop()
+ 
+     # ---- final integer programme
++    @moc_do.quanh("milp", trong="plan", ra=lambda kq: dict(co=kq is not None))  # measure
+     def ilp(self, us, obj="fabric", forbid=(), limit=3.0, retry=True):
+         """obj: fabric | markers (fewest different markers) | spreads (fewest spreads). forbid: supports already used.
+         The fabric plan never comes back empty while the order is reachable: a time-out without a solution is retried with more time,
+diff --git a/finals/server/polish.py b/finals/server/polish.py
+--- a/finals/server/polish.py
++++ b/finals/server/polish.py
+@@ -9,6 +9,7 @@ direction modes stay valid, and a marker never gets longer.
+ """
+ 
+ from __future__ import annotations
++import moc_do  # measure
+ import time
+ from concurrent.futures import ThreadPoolExecutor
+ import numpy as np
+@@ -193,6 +194,7 @@ def slp(items, placed, W, seconds=20.0, tr=3.0, tol=SAFE, log=None, min_gain=5e-
+     return [tuple(p) for p in P], best_len, hist
+ 
+ 
++@moc_do.quanh("slp", k="polish", vao=lambda planner, mixes, seconds: dict(so=len(mixes), xin_s=round(seconds, 2)), ra=lambda kq: dict(ngan_hon=kq))  # measure
+ def polish_columns(planner, mixes, seconds):
+     """slp() on the given markers of a finished Planner, in parallel. planner.accept() takes a layout only if it is shorter and valid.
+     Returns how many markers got shorter."""
+diff --git a/finals/server/runner.py b/finals/server/runner.py
+--- a/finals/server/runner.py
++++ b/finals/server/runner.py
+@@ -1,6 +1,7 @@
+ """Runs one job on the calling thread, start to finish, and leaves it in a terminal state (never raises)."""
+ 
+ from __future__ import annotations
++import moc_do  # measure
+ import logging, time, traceback
+ from .job import Job
+ from .kinds import RUNNERS
+@@ -58,6 +59,8 @@ def run_job(request: dict) -> Job:
+     """Validate a JobRequest-shaped dict, run it to the end on this thread and return the finished Job (for scripts and benchmarks)."""
+     from .schemas import JobRequest
+ 
++    moc_do.mark("read", "read")  # measure
+     job = Job(JobRequest(**request).model_dump())
+     execute(job)
++    moc_do.mark("write", "write")  # measure
+     return job

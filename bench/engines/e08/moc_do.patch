@@ -1,0 +1,227 @@
+diff --git a/finals_core/nesting/finisher.py b/finals_core/nesting/finisher.py
+--- a/finals_core/nesting/finisher.py
++++ b/finals_core/nesting/finisher.py
+@@ -16,6 +16,7 @@ from __future__ import annotations
+ from concurrent.futures import ThreadPoolExecutor
+ import math
+ import time
++import moc_do  # measure
+ from typing import Any
+ 
+ import numpy as np
+@@ -141,6 +142,7 @@ def finish_marker(instance: Instance, marker: Marker, mode: str, *, time_s: floa
+         L = marker_length(cand)
+         good = L < best_L - 1e-6 and valid(cand)
+         rec["steps"].append({"step": label, "length": L, "accepted": good, "t": round(time.perf_counter() - t0, 2)})
++        moc_do.x("polish_step", ten=label, dai=L, nhan=bool(good))  # measure
+         if good:
+             best, best_L = cand, L
+         return good
+@@ -149,7 +151,9 @@ def finish_marker(instance: Instance, marker: Marker, mode: str, *, time_s: floa
+         st = _State(instance, marker, mode, custom_piece_angles, workers)
+         ang = [int(p.angle) for p in pls]
+         T = np.array([[p.tx, p.ty] for p in pls], dtype=float)
++        moc_p = moc_do.dong("polish", ten="lp")  # measure
+         T = st.lp(ang, T, min(end - 0.2, t0 + 0.4 * time_s), True, 20.0)
++        moc_p.xong()  # measure
+         keep(st.placements(ang, T), "lp")
+         k = 0
+         while engine:
+@@ -157,9 +161,13 @@ def finish_marker(instance: Instance, marker: Marker, mode: str, *, time_s: floa
+             if left < MIN_ENGINE_S:
+                 break
+             secs = left if chunk_s is None or left < chunk_s + MIN_ENGINE_S else chunk_s
++            moc_p = moc_do.dong("polish", ten="core")  # measure
+             a2, T2 = _engine_restart(st, ang, T, secs, workers, seed + k, explore_s, spyrrow_kwargs or {})
++            moc_p.xong()  # measure
+             k += 1
++            moc_p = moc_do.dong("polish", ten="lp2")  # measure
+             T2 = st.lp(a2, T2, end - 0.1, True, 10.0)
++            moc_p.xong()  # measure
+             if keep(st.placements(a2, T2), f"engine {secs}s + lp"):
+                 ang, T = a2, T2
+     except Exception as exc:  # noqa: BLE001  (a finisher must never break a valid marker)
+diff --git a/finals_core/nesting/spyrrow_engine.py b/finals_core/nesting/spyrrow_engine.py
+--- a/finals_core/nesting/spyrrow_engine.py
++++ b/finals_core/nesting/spyrrow_engine.py
+@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
+ import math
+ from pathlib import Path
+ import sys
++import moc_do  # measure
+ import threading
+ import time
+ from typing import Any, Mapping
+@@ -296,7 +297,9 @@ def _solve_once(sp: Any, instance: Instance, specs: list[_Spec], req: NestReques
+         meta["warm_start"] = why
+     t0 = time.perf_counter()
+     try:
++        moc_c = moc_do.dong("core", ai="sparrow", xin_s=budget)  # measure
+         sol = inst.solve(cfg, None, init) if init is not None else inst.solve(cfg)
++        moc_c.xong(dai1=float(sol.width))  # measure
+     except BaseException as exc:  # pyo3 PanicException derives from BaseException
+         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+             raise
+@@ -327,6 +330,7 @@ def nest_marker(instance: Instance, req: NestRequest) -> NestResult:
+     kk = bundle_split.normalize_k(ratio, req.bundle_k) if mode == "bundle_one_way" or req.bundle_k is not None else None
+     specs = build_specs(instance, ratio, mode, custom, kk)
+     sp = _load_spyrrow()
++    moc_do.route("loi", sp.__file__)  # measure
+     tag = _engine_tag()
+     seps = [float(req.sep_mm), max(float(req.sep_mm) * RETRY_SEP_FACTOR, RETRY_SEP_MIN_MM)]
+     if req.continue_from:
+diff --git a/finals_core/optimizer.py b/finals_core/optimizer.py
+--- a/finals_core/optimizer.py
++++ b/finals_core/optimizer.py
+@@ -23,6 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+ from dataclasses import dataclass, field, replace
+ import math
+ import statistics
++import moc_do  # measure
+ from typing import Any, Callable
+ 
+ import numpy as np
+@@ -274,6 +275,7 @@ class Search:
+         if e.alive and started >= FRESH_NESTS and started % FRESH_EVERY:
+             task.parent = min(e.alive, key=lambda a: a.result.length * (1.0 + 0.002 * a.tries))
+             task.parent.tries += 1                           # taken back when the continuation helps
++            moc_do.x("tiep", bo=sum(c for _, c in key), da_giac=started)  # measure
+             task.bundle_k = task.parent.result.meta.get("bundle_k")
+             task.variant = self.variants()[0]                # the loosest rule of the mode
+         elif task.variant == "bundle" or self.variants() == ("free", "bundle"):
+@@ -295,6 +297,7 @@ class Search:
+             custom_piece_angles=self.run.custom_check if mode == "free_180" else None, bundle_k=bundle_k,
+             continue_from=parent.result if parent else None, spyrrow_kwargs=ENGINE))
+ 
++    @moc_do.quanh("giac", vao=lambda self, t: dict(ai="sparrow", bo=sum(c for _, c in t.key), phoi=[c for _, c in t.key], xin_s=t.time_s, kieu="tiep" if t.parent else "moi", bien_the=t.variant, dai0=t.parent.result.length if t.parent else None), ra=lambda r: dict(dai1=r.length, loi_giay=r.meta["spyrrow_s"]), k="nest")  # measure
+     def execute(self, task: Task) -> Any:
+         return self.nest(self.inst, task.key, task.time_s, task.seed, task.variant, task.bundle_k, task.parent)
+ 
+@@ -311,6 +314,7 @@ class Search:
+         if not ok and codes != {"limit_length"}:             # too long for the table: kept, a later seed may fit
+             return False
+         e.best, e.length = result, result.length
++        moc_do.x("so_do", ai="sparrow", id=str(key), bo=sum(c for _, c in key), dai=result.length)  # measure
+         return True
+ 
+     def finished(self, task: Task, future: Future) -> bool:
+@@ -377,6 +381,7 @@ class Search:
+         return {k: e.length for k, e in self.pool.items()
+                 if e.best is not None and (self.table is None or e.length <= self.table)}
+ 
++    @moc_do.quanh("chon_ke_hoach", k="pick", trong="plan")  # measure
+     def update_incumbent(self, seconds: float = 0.6) -> None:
+         plan = self.plan(self.measured(), seconds=seconds)
+         if plan is None or plan.est_fabric_mm >= self.incumbent_mm - 1e-6:
+@@ -384,9 +389,11 @@ class Search:
+         if plan.est_fabric_mm < self.incumbent_mm * (1.0 - 2e-4):
+             self.last_gain, self.nests_at_gain = self.run.elapsed(), self.run.n_nests
+         self.incumbent, self.incumbent_mm = plan, plan.est_fabric_mm
++        moc_do.plan("search", plan.est_fabric_mm, 100 * plan.est_eff, [[sum(c for _, c in m.column.key), m.plies] for m in plan.markers], luot=self.run.n_nests)  # measure
+         self.trace.append({"t": round(self.run.elapsed(), 1), "fabric_m": round(plan.est_fabric_mm / 1000, 3)})
+         self.run.incumbent(plan, {k: self.pool[k].best for k in {m.column.key for m in plan.markers}})
+ 
++    @moc_do.quanh("chon_so_do", ra=lambda k: dict(bo=sum(c for _, c in k) if k else None), k="pick", trong="plan")  # measure
+     def next_key(self) -> tuple | None:
+         """The ratio with the most fabric at stake in the optimistic plan or in the incumbent."""
+         now = self.run.elapsed()
+@@ -431,11 +438,13 @@ class Search:
+ 
+     def optimise(self) -> None:
+         self.seed_pool()
++        moc_do.mark("first_plan", "nest")  # measure
+         for result in self.run.start:                        # layouts made while choosing the base angle
+             self.learn(ratio_key(result.ratio), result, fresh=True)
+         queue = [k for k in self.first_ratios() if not self.entry(k).runs]
+         self.update_incumbent()
+         self.loop(lambda: queue.pop(0) if queue else self.next_key(), self.update_incumbent)
++        moc_do.mark("last_plan", "plan")  # measure
+         self.update_incumbent(seconds=2.0)                   # the last plan deserves a proper solve
+ 
+     def focus(self, key: tuple) -> Entry:
+@@ -476,6 +485,7 @@ class Search:
+         finally:
+             pool.shutdown(wait=False, cancel_futures=True)   # after `stop` the engine's threads run out on their own
+ 
++    @moc_do.quanh("converged", ra=lambda r: dict(dung=bool(r)), k="early_stop")  # measure
+     def converged(self) -> bool:
+         """Small orders are solved long before the time is up. "No gain for a while" only counts once many nests have
+         failed to bring one: on a slow machine a third of the time may hold just a handful of nests."""
+diff --git a/finals_core/pipeline.py b/finals_core/pipeline.py
+--- a/finals_core/pipeline.py
++++ b/finals_core/pipeline.py
+@@ -14,6 +14,7 @@ fallback plan (shelf nester) when nothing is valid. Nothing in here depends on a
+ from __future__ import annotations
+ 
+ import argparse
++import moc_do  # measure
+ from dataclasses import dataclass, field, replace
+ import json
+ import math
+@@ -589,8 +590,11 @@ class _Run:
+         self.eff = Limits(self.user.max_plies or cop.strategies.PRACTICAL_PLIES, self.user.max_sets,
+                           self.user.max_table_len)
+         finisher = optimizer.FINISH_SHARE * self.budget if self.opts.slp else 0.0
++        moc_do.mark("plan_setup", "plan")  # measure
+         search = Search(self, self.budget - self.reserve - finisher)
++        moc_do.mark("search", "plan")  # measure
+         search.optimise()
++        moc_do.mark("search_end", "certify")  # measure
+         for key, e in search.pool.items():
+             if e.best is not None:
+                 self.layouts[key], self.length[key] = e.best, e.length
+@@ -698,6 +702,7 @@ class _Run:
+ 
+     def fallback_plans(self) -> list[PlanResult]:
+         """Every plan nested by the shelf nester only, plus the trivial one-size-per-marker plan."""
++        moc_do.route("fallback")  # measure
+         self.fallback_used = True
+         self.emit("fallback")
+         plans: list[tuple[Any, str]] = [(p, f"{lab}+shelf") for p, lab in self.cands]
+@@ -806,6 +811,7 @@ class _Run:
+         if not pr.valid or pr.fabric_mm >= best.fabric_mm - 1e-6:
+             return None
+         try:
++            moc_do.plan("polish", pr.fabric_mm, None, [[m.n_sets, m.plies] for m in pr.solution.markers])  # measure
+             return self.replan(pr) or pr
+         except Exception as exc:  # noqa: BLE001 - the finished plan is already valid and shorter: keep it
+             self.err("replan", exc)
+@@ -849,6 +855,7 @@ class _Run:
+ 
+     def finish(self) -> SolveResult:
+         t = time.perf_counter()
++        moc_do.mark("certify", "certify")  # measure
+         results = self.evaluate_all() if self.cands else []
+         plans = self.full_check_ranked(results) if results else []
+         if not plans:
+@@ -861,7 +868,10 @@ class _Run:
+         self.timings["check_s"] = time.perf_counter() - t
+         if plans and plans[0].valid and self.opts.slp and not self.fallback_used and self.left() > 0.5 * self.reserve + 1.5:
+             try:
++                moc_do.mark("polish", "polish")  # measure
+                 better = (self.finisher_pass if self.profile == "max" else self.slp_pass)(plans[0])
++                moc_do.mark("polish_end", "certify")  # measure
++                if better is not None: moc_do.plan("polish", better.fabric_mm, None, [[m.n_sets, m.plies] for m in better.solution.markers])  # measure
+             except Exception as exc:  # noqa: BLE001
+                 self.err("slp_pass", exc)
+                 better = None
+@@ -1105,7 +1115,9 @@ def main(argv: list[str] | None = None) -> int:
+     ap.add_argument("--options", default=None,
+                     help="JSON object passed to solve_order(options=...); env FINALS_OPTIONS (JSON) when absent")
+     a = ap.parse_args(argv)
++    moc_do.mark("read", "read")  # measure
+     inst = load_instance(a.input)
++    moc_do.mark("read_end", "plan")  # measure
+     raw_opts = a.options if a.options is not None else os.environ.get("FINALS_OPTIONS", "").strip()
+     options: dict[str, Any] = {}
+     if raw_opts:
+@@ -1139,7 +1151,9 @@ def main(argv: list[str] | None = None) -> int:
+     inst = rotate_instance(inst, theta)
+     res = solve_order(inst, a.mode, limits, profile=a.profile, seed=a.seed, custom_piece_angles=custom,
+                       time_budget_s=budget, options=options, start=start)
++    moc_do.mark("write", "write")  # measure
+     write_json(a.out, res.best.solution.to_output_json())
++    moc_do.mark("exit", "idle")  # measure
+     write_json(a.report, {**build_report(inst, a.mode, res, profile=a.profile, seed=a.seed), "theta": theta}, indent=1)
+     m = res.best.metrics
+     print(f"{inst.name} {a.mode}: valid={res.best.valid} eta={res.best.efficiency_pct:.3f}% "

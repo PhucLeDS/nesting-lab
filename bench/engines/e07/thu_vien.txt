@@ -1,0 +1,4 @@
+# numpy có ghim sẵn. scipy, shapely chỉ ghi mức tối thiểu: lấy bản mới nhất ngày 29/12/2026.
+numpy==2.5.5
+scipy==1.18.1
+shapely==2.2.0

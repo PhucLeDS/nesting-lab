@@ -1,0 +1,2 @@
+# Không đặt thì engine hỏi máy điều phối ở 127.0.0.1:8700 trước. SOLVER_WORKERS, OMP_ và OPENBLAS_ để mặc định.
+SOLVER_ORCHESTRATOR=off

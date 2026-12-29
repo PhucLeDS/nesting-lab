@@ -1,0 +1,4 @@
+# 32 tiến trình: đúng cấu hình đầy đủ của engine. Dưới 24 thì đơn 4 cỡ đi bộ lập kế hoạch khác hẳn.
+MAIN_WORKERS=32
+OMP_NUM_THREADS=1
+OPENBLAS_NUM_THREADS=1

@@ -1,0 +1,3 @@
+# Thư viện số không tự mở thêm luồng.
+OMP_NUM_THREADS=1
+OPENBLAS_NUM_THREADS=1

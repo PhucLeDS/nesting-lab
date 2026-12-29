@@ -1,0 +1,4 @@
+# Cấu hình đầy đủ của engine. Thiếu một biến là mất nest2 hoặc cách xếp "bản đồ".
+ENGINE_MAP=1
+ENGINE_MAP1=1
+ENGINE_SECOND=0.97

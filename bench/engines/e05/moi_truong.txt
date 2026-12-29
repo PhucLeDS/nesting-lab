@@ -1,0 +1,2 @@
+# Lõi vừa dựng từ nest.cpp. Không dùng tệp core/nest có sẵn.
+NEST_CORE=/e10/cay/nest_moi/nest

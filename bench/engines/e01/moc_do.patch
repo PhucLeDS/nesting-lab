@@ -1,0 +1,919 @@
+diff --git a/chung_ket/app/nest.py b/chung_ket/app/nest.py
+--- a/chung_ket/app/nest.py
++++ b/chung_ket/app/nest.py
+@@ -2,6 +2,7 @@
+ from __future__ import annotations
+ 
+ import json
++import moc_do  # measure
+ import math
+ import os
+ import platform
+@@ -113,6 +114,7 @@ class NestJob:
+         self.error: str | None = None
+         self.t0 = time.monotonic()
+         text = _encode(problem, self.items, st, seconds, seed, start)
++        self.moc_n = moc_do.dong("nest", ai="nester", bo=sum(ratio.values()), phoi=list(ratio.values()), xin_s=seconds, kieu="tiep" if start else "moi", dai0=start or None, xin_luong=1)  # measure
+         self.proc = subprocess.Popen([str(ENGINE), "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+         self.thread = threading.Thread(target=self._read, args=(text,), daemon=True)
+         self.thread.start()
+@@ -140,6 +142,7 @@ class NestJob:
+             elif tag == "E":
+                 self.error = rest.strip()
+         self.proc.wait()
++        self.moc_n.xong(dai1=self.marker.length if self.marker else None, loi=self.error)  # measure
+ 
+     def running(self) -> bool:
+         return self.thread.is_alive()
+@@ -169,6 +172,7 @@ def nester_available() -> bool:
+         from numpy._core._multiarray_umath import __cpu_features__ as cpu
+     except ImportError:
+         return False
++    moc_do.route("nester", bool(cpu.get("AVX2") and cpu.get("FMA3")))  # measure
+     return bool(cpu.get("AVX2") and cpu.get("FMA3"))
+ 
+ 
+@@ -272,6 +276,7 @@ class SoDoJob:
+             extra = (*extra, "--load-start", str(raw))
+         if start:
+             extra = (*extra, "--luyen", "1")
++        self.moc_n = moc_do.dong("nest", ai="so_do", bo=sum(ratio.values()), phoi=list(ratio.values()), xin_s=seconds, kieu="tiep" if start else "moi", dai0=start.length if start else None, xin_luong=threads, xoay=way, co=" ".join(map(str, extra)))  # measure
+         self.proc = subprocess.Popen([str(SO_DO), "so-do", str(src), str(self.out), "--time", f"{seconds:.2f}", "--threads", str(threads), "--seed", str(seed), "--quiet",
+                                       *shared_tables(problem), *extra],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+@@ -298,6 +303,7 @@ class SoDoJob:
+             self.error = err.strip()[-300:] or None
+         finally:
+             self.dir.cleanup()
++            self.moc_n.xong(dai1=self.marker.length if self.marker else None, loi=self.error)  # measure
+ 
+     running, stop, best, result = NestJob.running, NestJob.stop, NestJob.best, NestJob.result
+ 
+diff --git a/chung_ket/app/plan.py b/chung_ket/app/plan.py
+--- a/chung_ket/app/plan.py
++++ b/chung_ket/app/plan.py
+@@ -7,6 +7,7 @@ nhiêu mét vải; nhờ đó biết nên dồn giờ giác cho tỷ lệ nào.
+ from __future__ import annotations
+ 
+ import itertools
++import moc_do  # measure
+ import math
+ import os
+ import sys
+@@ -279,6 +280,7 @@ class Planner:
+             if fabric < self.fabric - 1e-6:
+                 self.current, self.fabric = dict(best), fabric
+                 self.history.append((self.elapsed(), fabric))
++                moc_do.plan("search", fabric, 100 * self.p.order_area / self.p.W / fabric, [[sum(r), n] for r, n in best])  # measure
+                 if self.on_change:
+                     self.on_change(self)
+ 
+@@ -305,6 +307,7 @@ class Planner:
+         rate = secs * self.workers / sum(self.area[r] for r in todo)
+         both = {r for r in todo if self.learn and sum(r) > 1 and rate * self.area[r] >= 2 * PROBE
+                 and so_do_can(self.p, self.st, {s: k for s, k in zip(self.p.sizes, r) if k})}
++        moc_do.x("learn", so_do=len(todo), hai_kieu=len(both), xin_s=secs)  # measure
+         jobs = [(self.cols[r], max(floor, rate * self.area[r] / (2 if r in both else 1)), how)
+                 for r in todo for how in (("rows", "blocks") if r in both else ("new",))]
+         self._parallel(jobs, secs * 1.3)
+@@ -315,6 +318,7 @@ class Planner:
+         gap = sorted(d for r, d in done.items() if sum(r) >= most)
+         if len(gap) > 2:  # bỏ cặp chênh nhất ở mỗi đầu rồi lấy trung bình
+             self.lean = sum(gap[1:-1]) / (len(gap) - 2)
++            moc_do.x("lean", diem=self.lean, cap=len(gap))  # measure
+ 
+     def builder(self, turn: int) -> tuple:
+         """Cờ của lượt dựng mới: kiểu hợp với đơn này; hai kiểu ngang nhau thì thay phiên."""
+@@ -394,6 +398,7 @@ class Planner:
+             self.stop()
+         else:
+             self._harvest()
++        moc_do.route("crashed", bool(self.crashed))  # measure
+         if self.crashed and self._left() > MIN_RESCUE:
+             return self._run_columns()
+         return self.plans()
+@@ -426,7 +431,9 @@ class Planner:
+     def _pick(self):
+         """Chọn cột có triển vọng bớt nhiều vải nhất trên mỗi giây máy."""
+         cols = self.usable()
++        moc_c = moc_do.dong("pick", ten="chon_so_do", **({} if "_fill" in threading.current_thread().name else {"trong": "plan"}))  # measure
+         sol = self.master.prices(cols) if cols else None
++        moc_c.xong(so_cot=len(cols))  # measure
+         step = min(max(4.0, self.T / 10), 30.0)
+         if sol is None:  # bàn cắt quá chật cho vài bộ: dồn sức cho sơ đồ một bộ còn thiếu
+             with self.lock:
+@@ -501,6 +508,7 @@ class Planner:
+             job = SoDoJob(self.p, ratio, self.st, secs, seed, kind, loose=self.loose_build)
+         else:
+             job = NestJob(self.p, ratio, self.st, secs, seed, c.marker.items if warm else None, c.marker.length if warm else 0.0)
++        moc_t = moc_do.dong("turn", bo=sum(c.ratio), cach=how, luot=c.runs, xin_s=secs, dai0=c.marker.length if c.marker else None)  # measure
+         while job.running():
+             job.thread.join(0.2)
+             # Lõi so-do chỉ ghi kết quả khi xong; nó tự dừng đúng hạn nên chỉ cắt ngang khi người dùng bấm dừng.
+@@ -511,12 +519,14 @@ class Planner:
+                      SoDoJob(self.p, ratio, self.st, RETRY, seed + 1, loose=self.can_loosen))
+             if retry.best() and (job.marker is None or retry.marker.length < job.marker.length):
+                 job = retry
++        moc_t.xong(dai1=job.marker.length if job.marker else None, loi=job.error)  # measure
+         if job.marker is None:
+             if job.error:
+                 raise NestError(job.error)
+             return
+         m = job.marker
+         m.seconds = c.seconds = c.seconds + time.monotonic() - job.t0
++        moc_do.x("so_do", ai="ngan", id=str(c.ratio), bo=sum(c.ratio), dai=m.length)  # measure
+         with self.lock:
+             c.offer(m)
+             if how in ("rows", "blocks"):
+@@ -543,6 +553,7 @@ class Planner:
+             if fabric < self.fabric - 1e-6:
+                 self.current, self.fabric = sol, fabric
+                 self.history.append((self.elapsed(), fabric))
++                moc_do.plan("search", fabric, 100 * self.p.order_area / self.p.W / fabric, [[sum(r), n] for r, n in sol.items()])  # measure
+                 if self.on_change:
+                     self.on_change(self)
+ 
+@@ -555,7 +566,11 @@ class Planner:
+         cols = self.usable()
+         cap = self.lim.max_plies or DEFAULT_PLIES
+         many = len(self.p.sizes) > MANY  # nhiều cỡ thì CP-SAT ít khi chứng minh xong, dùng hết giờ được cấp
++        moc_do.mark("last_plan", "plan")  # measure
++        moc_c = moc_do.dong("pick", ten="chon_cuoi")  # measure
+         best = self.master.choose(cols, seconds=1.5 if many else 8, hint=self.current) if cols else None
++        moc_c.xong(so_cot=len(cols))  # measure
++        moc_do.plan("certify", *(lambda v: (v, 100 * self.p.order_area / self.p.W / v))(sum(cols[r] * n for r, n in best.items())), [[sum(r), n] for r, n in best.items()]) if best else None  # measure
+         if best is None:
+             if self.message:
+                 raise Infeasible(self.message)
+diff --git a/chung_ket/app/team.py b/chung_ket/app/team.py
+--- a/chung_ket/app/team.py
++++ b/chung_ket/app/team.py
+@@ -8,6 +8,7 @@ giác thật, đo lại rồi chọn lại, sau đó dồn giờ cho các sơ đ
+ from __future__ import annotations
+ 
+ import math
++import moc_do  # measure
+ import sys
+ import threading
+ from concurrent.futures import ThreadPoolExecutor
+@@ -162,7 +163,9 @@ class TeamLoop(old.Lap):
+ 
+         Có mã hợp sơ đồ ngắn, có mã hợp sơ đồ dài (đo ngày 26/12), nên thử cả hai rồi để quy hoạch nguyên quyết định.
+         """
++        moc_do.mark("short", "nest")  # measure
+         self.pl.short_pass(self.pl.share[0] * self.quy)
++        moc_do.mark("short_end", "plan")  # measure
+         self._take_short()
+         self.tinh_noi()
+         self.da_thu = set(self.so_do)
+@@ -179,9 +182,14 @@ class TeamLoop(old.Lap):
+             self._chon_cot()
+             if 4 * min(self.dai(self.vec(s, 1)) for s in range(self.S)) < self.D and self.cd["max_bo"] > 3:
+                 if self.pl.focus:
++                    moc_do.mark("focus", "nest")  # measure
+                     self._tap_trung(FOCUS)
++                    moc_do.mark("focus_end", "plan")  # measure
+                 den = (1 - self.pl.share[0] - self.pl.share[1]) * self.quy
++                moc_do.route("ml", bool(self.ml))  # measure
++                moc_do.mark("long", "plan")  # measure
+                 self._vong_ml(den) if self.ml else self._vong_tron(den)
++                moc_do.mark("long_end", "plan")  # measure
+         finally:
+             off.set()
+         if filler.is_alive():
+@@ -189,6 +197,7 @@ class TeamLoop(old.Lap):
+         self._take_short()
+         if not self.phuong_an():
+             return False
++        moc_do.mark("press", "nest")  # measure
+         gio, lan, debt = {}, {}, {"dai": 0.0, "ngan": 0.0}
+         rest = False
+         while self.con() >= MIN_RUN:
+@@ -202,6 +211,7 @@ class TeamLoop(old.Lap):
+             debt["dai"] += long_part
+             debt["ngan"] += 1 - long_part
+             kind = max(debt, key=debt.get)
++            moc_do.x("press_kind", loai=kind)  # measure
+             debt[kind] -= 1
+             if kind == "dai":
+                 self._ep(gio, lan, [(v, n) for v, n in best if not self.pl.is_short(v)])
+@@ -317,6 +327,7 @@ class TeamLoop(old.Lap):
+             v = source[u]
+             self.bred.add((u, v, cols[v]))
+             m = resize(p, self.twin, self.so_do[v]["marker"], u)
++            moc_do.x("breed", tu=str(v), sang=str(u))  # measure
+             giay = max(MIN_RUN, min(8.0, 0.6 * sum(u)) * scale / threads)
+             job = SoDoJob(p, m.ratio, self.pl.st, min(giay, self.con()), 1 + len(self.bred) + 1000 * self.pl.seed, ROWS, threads, m,
+                           self.pl.can_loosen and mixed(m))
+diff --git a/chung_ket/engine/nester.cpp b/chung_ket/engine/nester.cpp
+--- a/chung_ket/engine/nester.cpp
++++ b/chung_ket/engine/nester.cpp
+@@ -23,6 +23,7 @@
+ #include <string>
+ 
+ #include "geometry.hpp"
++#include "moc.hpp" // measure
+ 
+ using namespace geo;
+ using Clock = std::chrono::steady_clock;
+@@ -226,6 +227,7 @@ class Solver {
+   bool late(double t) const { return elapsed() >= t; }
+ 
+   void run() {
++    MOC_TRONG(PLAN); // measure
+     const double T = pb_.time;
+     bool warm = pb_.start_len > 0;
+     for (const ItemSpec& s : pb_.items) warm = warm && s.has0;
+@@ -306,6 +308,7 @@ class Solver {
+   // Tổng độ lún có trọng số của chi tiết i nếu đặt ở (x, y, r); dừng sớm khi vượt `limit`.
+   float eval(int i, float x, float y, int r, float limit) {
+     ++evals;
++    MOC_GIA(false); // measure
+     const float hx = hw_[i] + (float)pb_.gap + 0.01f, hy = hh_[i] + (float)pb_.gap + 0.01f;
+     const __m256 X = _mm256_set1_ps(x), Y = _mm256_set1_ps(y), HX = _mm256_set1_ps(hx), HY = _mm256_set1_ps(hy);
+     const __m256 absm = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
+@@ -324,6 +327,7 @@ class Solver {
+         const float d = nfp_->depth(ti, r, pb_.items[j].type, rot_[j], px_[j] - x, py_[j] - y);
+         if (d > kEps) {
+           sum += d * wi[j] * scale_[i] * scale_[j];
++          MOC_LAM(if (sum >= limit) moc::dem(moc::CUT_SHORT, 1)); // measure
+           if (sum >= limit) return sum;
+         }
+       }
+@@ -361,6 +365,7 @@ class Solver {
+ 
+   // Đưa i về đúng chỗ tiếp xúc: đẩy ra theo pháp tuyến của một hoặc hai cặp đang chồng, thay cho dò từng bước nhỏ.
+   void snap(int i, Cand& c) {
++    MOC_TRONG(FINE); // measure
+     struct Con {
+       float nx, ny, d;
+     };
+@@ -402,9 +407,11 @@ class Solver {
+ 
+   // Tìm chỗ ít chồng nhất cho i. Trả về true nếu dời được tới chỗ không tệ hơn.
+   bool relocate(int i, int n_all, int n_near) {
++    MOC_TRONG(OTHER); // measure
+     Cand cur{px_[i], py_[i], 0, rot_[i]};
+     cur.v = eval(i, cur.x, cur.y, cur.r, 1e18f);
+     if (cur.v <= 0) return false;
++    MOC_DEM(MOVES, 1); // measure
+     constexpr int K = 3;
+     Cand top[K + 1];
+     int cnt = 0;
+@@ -444,6 +451,7 @@ class Solver {
+       snap(i, *b);
+     }
+     if (b->v > cur.v) return false;
++    MOC_LAM(if (b->v < cur.v) moc::dem(moc::MOVED, 1)); // measure
+     set_pose(i, {b->x, b->y, b->r});
+     return true;
+   }
+@@ -479,6 +487,7 @@ class Solver {
+ 
+   // Gỡ chồng ở chiều dài L_ hiện tại. Kết thúc với bản hết chồng, hoặc bản ít chồng nhất đã gặp.
+   bool separate(int patience, int strikes, double until) {
++    MOC_TRONG(ROUND); // measure
+     ++seps;
+     std::fill(w_.begin(), w_.end(), 1.f);
+     std::vector<int> bad;
+@@ -490,6 +499,7 @@ class Solver {
+       const float at_start = low_loss;
+       int idle = 0;
+       while (idle < patience) {
++        MOC_DEM(ROUNDS, 1); // measure
+         for (size_t k = bad.size(); k > 1; --k) std::swap(bad[k - 1], bad[rng_.below((int)k)]);
+         for (int i : bad) relocate(i, n_all_, n_near_);
+         loss = collect(bad, worst);
+@@ -499,7 +509,9 @@ class Solver {
+           else ++idle;
+           low_loss = loss, low = save();
+         } else ++idle;
++        MOC_VAO(REWEIGH); // measure
+         reweight(worst);
++        MOC_VAO(ROUND); // measure
+         if (late(until)) {
+           load(low), last_loss_ = low_loss;
+           return false;
+@@ -566,16 +578,23 @@ class Solver {
+     shrink_to(target);
+     while (!late(until)) {
+       const double sep0 = elapsed();
++      MOC_THU(moc_t, "nester", "co", L_); // measure
+       if (separate(patience_, 3, until)) {
+         const double took = elapsed() - sep0;
+         step = took < 0.01 * pb_.time ? std::min(0.02f, step * 1.6f) : std::max(explore_step_, step * 0.4f);
+         accept();
++        MOC_THO(moc_t, "duoc", "true"); // measure
++        MOC_SO(moc_t, "dai1", L_); // measure
++        MOC_XONG(moc_t); // measure
+         pool.clear();
+         if (L_ <= floor_ * 1.00001f) return;
+         target = std::max(floor_, L_ * (1 - step));
+         shrink_to(target);
+         continue;
+       }
++      MOC_THO(moc_t, "duoc", "false"); // measure
++      MOC_SO(moc_t, "con_chong", last_loss_); // measure
++      MOC_XONG(moc_t); // measure
+       if (late(until)) break;
+       if (step > 1.5f * explore_step_ && cur_best_ < 1e8f) {  // bước rút vừa rồi quá tham: lùi lại, rút ít hơn
+         step = std::max(explore_step_, step * 0.3f);
+@@ -596,6 +615,10 @@ class Solver {
+   }
+ 
+   void compress(double until) {
++    MOC_DONG(moc_c, "stage"); // measure
++    MOC_CHU(moc_c, "ai", "nester"); // measure
++    MOC_CHU(moc_c, "ten", "compress"); // measure
++    MOC_SO(moc_c, "dai0", best_len_); // measure
+     nfp_ = &exact_;
+     if (best_len_ > 1e8f) return;
+     const double t0 = elapsed();
+@@ -605,7 +628,11 @@ class Solver {
+       const double f = (elapsed() - t0) / std::max(1e-6, until - t0);
+       const double rate = 0.0008 * std::pow(0.00002 / 0.0008, f);
+       shrink_to(std::max(floor_, float(L_ * (1 - rate))));
++      MOC_THU(moc_t, "nester", "nen", L_); // measure
++      MOC_LAM(const float moc_d = best_len_); // measure
+       if (separate(30, 2, until)) accept();
++      MOC_THO(moc_t, "duoc", best_len_ < moc_d ? "true" : "false"); // measure
++      MOC_SO(moc_t, "dai1", best_len_); // measure
+     }
+     load(best_), L_ = best_len_;
+   }
+@@ -636,6 +663,7 @@ class Solver {
+   }
+ 
+   void construct() {
++    MOC_TRONG(SETUP); // measure
+     nfp_ = &rough_;
+     for (int i = 0; i < stride_; ++i) px_[i] = py_[i] = 1e9f;
+     for (int i = 0; i < n_; ++i)
+@@ -773,13 +801,16 @@ Problem read_problem(std::istream& in) {
+ 
+ int main(int argc, char** argv) {
+   const auto t0 = Clock::now();
++  MOC_TRONG_LOI("nester", SETUP); // measure
+   try {
+     Problem p;
+     if (argc > 1 && std::strcmp(argv[1], "-")) {
+       std::ifstream f(argv[1]);
+       p = read_problem(f);
+     } else p = read_problem(std::cin);
++    MOC_VAO(NFP); // measure
+     const NfpTable exact(p, false), rough(p, true);
++    MOC_VAO(SETUP); // measure
+     if (std::getenv("NEST_LOG")) {
+       size_t a = 0, b = 0;
+       for (const Type& t : p.types) a += t.parts.size(), b += t.rough.size();
+diff --git a/chung_ket/tools/solve.py b/chung_ket/tools/solve.py
+--- a/chung_ket/tools/solve.py
++++ b/chung_ket/tools/solve.py
+@@ -1,6 +1,7 @@
+ """Chạy trọn một hay nhiều bộ dữ liệu từ dòng lệnh: python tools/solve.py data/228.json --time 60 --mode set_way."""
+ import argparse
+ import json
++import moc_do  # measure
+ import sys
+ import time
+ from pathlib import Path
+@@ -39,6 +40,7 @@ def read_args() -> argparse.Namespace:
+ 
+ def solve(path: Path, o: argparse.Namespace) -> bool:
+     """Giải một file, in từng phương án. Trả về True khi mọi phương án đều hợp lệ."""
++    moc_do.mark("read", "read")  # measure
+     data = json.loads(path.read_text(encoding="utf-8"))
+     if o.width:
+         data["W"] = min(data["W"], o.width)
+@@ -57,12 +59,15 @@ def solve(path: Path, o: argparse.Namespace) -> bool:
+         planner.cycle = o.cycle.split(",")
+     if o.share:
+         planner.share = tuple(map(float, o.share.split(",")))
++    moc_do.mark("search", "nest")  # measure
+     plans = planner.run()
++    moc_do.mark("search_end", "certify")  # measure
+     seconds = time.monotonic() - start
+ 
+     all_ok = True
+     for plan in plans:
+         result = json.loads(json.dumps(export(problem, plan)))
++        moc_do.mark("certify", "certify")  # measure
+         errors = check(problem, result, o.mode, o.plies, o.sets, o.table)["errors"]
+         m = metrics(problem, plan, seconds)
+         all_ok &= not errors
+@@ -75,7 +80,9 @@ def solve(path: Path, o: argparse.Namespace) -> bool:
+                 print(f"    {r['ratio']} trải {r['spreads']} lớp, dài {r['length_m']:.3f} m, {r['efficiency']:.2f}%")
+         if o.out and plan is plans[0]:
+             o.out.mkdir(parents=True, exist_ok=True)
++            moc_do.mark("write", "write")  # measure
+             (o.out / f"{problem.name}.json").write_text(json.dumps(result), encoding="utf-8")
++            moc_do.mark("exit", "idle")  # measure
+             (o.out / f"{problem.name}.html").write_text(report_html(problem, plan, settings, limits, seconds), encoding="utf-8")
+     if o.verbose:
+         print("    giới hạn:", {k: v["value"] for k, v in proposed(plans[0], limits).items()})
+diff --git a/ke_hoach/chay.py b/ke_hoach/chay.py
+--- a/ke_hoach/chay.py
++++ b/ke_hoach/chay.py
+@@ -19,6 +19,7 @@ Chạy: python -m ke_hoach.chay don.json thu_muc_ra      (don.json: thân POST /
+ from __future__ import annotations
+ 
+ import argparse
++import moc_do  # measure
+ import json
+ import math
+ import os
+@@ -112,6 +113,7 @@ class Lap:
+     def nhan(self, v: Vec, k: dict[str, Any] | None) -> bool:
+         if k and k["length"] <= self.D and (v not in self.so_do or k["length"] < self.so_do[v]["length"]):
+             self.so_do[v] = k
++            moc_do.x("so_do", ai="dai", id=str(v), bo=sum(v), dai=k["length"])  # measure
+             return True
+         return False
+ 
+@@ -155,6 +157,7 @@ class Lap:
+                     ra.append(kh)
+         return ra
+ 
++    @moc_do.quanh("chon_lai", k="pick", trong="plan")  # measure
+     def chon_lai(self) -> None:
+         """Chọn lại kế hoạch từ các khối hiện có, thêm vào kho."""
+         F = [{n: d for n, (d, _) in x.items()} for x in self.noi]
+@@ -290,6 +293,7 @@ class Lap:
+                 self.chon_lai()
+             self.tam(self)
+ 
++    @moc_do.quanh("chon_cot", k="pick", trong="plan")  # measure
+     def _chon_cot(self) -> None:
+         """Bài chủ (tắt: KH_COT=0): chọn lại chính xác trên mọi sơ đồ đã xếp và các bản nối đuôi của chúng (chiều dài biết chắc)."""
+         re = self.re_nhat()
+@@ -304,6 +308,7 @@ class Lap:
+             self._them(kh)
+ 
+     # ------------------------------------------------------------ cách trộn cỡ
++    @moc_do.quanh("chon_mo_hinh", k="pick", trong="plan")  # measure
+     def _chon_mo_hinh(self, bo: T.BoChon, mh: T.MoHinhDai, giay: float, K: int | None = None, lac_quan: float = 0.0,
+                       goi_y: C.KeHoach | None = None, uu_tien: Any = (), gia_cat: float | None = None,
+                       moc: str = "") -> C.KeHoach | None:
+@@ -329,6 +334,7 @@ class Lap:
+         """Sơ đồ dài thì lượt xếp nhanh được lâu hơn: 0,6 tới 2,5 lần."""
+         return min(2.5, max(0.6, self._A(v) / (4000 * self.cd["kho_mm"])))
+ 
++    @moc_do.quanh("xep_moi", vao=lambda self, viec, giay: dict(so=len(viec)), k="batch", trong="nest")  # measure
+     def _xep_moi(self, viec: list[Vec], giay: float) -> None:
+         """Xếp nhanh các sơ đồ chưa có, hai sơ đồ một lúc. Dài quá bàn chút ít thì ép tiếp một lần rồi mới bỏ."""
+         def lam(v: Vec) -> dict[str, Any] | None:
+diff --git a/solver_cpp/src/hang.cpp b/solver_cpp/src/hang.cpp
+--- a/solver_cpp/src/hang.cpp
++++ b/solver_cpp/src/hang.cpp
+@@ -1,4 +1,5 @@
+ #include "hang.hpp"
++#include "moc.hpp" // measure
+ 
+ #include <algorithm>
+ #include <array>
+@@ -917,6 +918,7 @@ void Annealer::offer(const Stack& cur) {
+ }
+ 
+ void Annealer::run(Deadline dl) {
++  MOC_TRONG(ROWS); // measure
+   Stack cur;
+   if (!solo && sh_.len.load() < 1e300) {  // đi tiếp từ bản tốt nhất của lần luyện trước
+     std::lock_guard<std::mutex> lk(sh_.m);
+@@ -1001,12 +1003,14 @@ void Annealer::run(Deadline dl) {
+       ++n_fill;
+     }
+   }
++  MOC_GIA_N(evals); // measure
+   if (std::getenv("SASTAT")) std::fprintf(stderr, "levels %d, refills %d, adopted %d, rows %zu, %lld evals\n", n_keep, n_fill, n_adopt, good.rows.size(), evals);
+ }
+ 
+ }  // namespace
+ 
+ RowStack stack_rows(const Instance& inst, const std::vector<int>& types, uint64_t seed, Deadline dl, const RowOpts& ro, RowShared* sh) {
++  MOC_TRONG(NFP); // measure
+   RowShared own;
+   RowShared& S = sh ? *sh : own;
+   RowStack out;
+diff --git a/solver_cpp/src/layout.cpp b/solver_cpp/src/layout.cpp
+--- a/solver_cpp/src/layout.cpp
++++ b/solver_cpp/src/layout.cpp
+@@ -1,4 +1,5 @@
+ #include "layout.hpp"
++#include "moc.hpp" // measure
+ 
+ #include <algorithm>
+ #include <array>
+@@ -962,6 +963,7 @@ double Layout::eval(int i, const Placed& cand, double upper) const {
+       return cost > upper;
+     });
+   });
++  MOC_GIA(cost > upper); // measure
+   return cost;
+ }
+ 
+diff --git a/solver_cpp/src/nfp.cpp b/solver_cpp/src/nfp.cpp
+--- a/solver_cpp/src/nfp.cpp
++++ b/solver_cpp/src/nfp.cpp
+@@ -1,4 +1,5 @@
+ #include "nfp.hpp"
++#include "moc.hpp" // measure
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -492,6 +493,7 @@ const Nfp& NfpTable::make(int a, int b) const {
+   b = static_cast<int>(key % n_);
+   std::lock_guard<std::mutex> lk(lock_[(static_cast<size_t>(a) * 31 + b) % 64]);
+   if (const Nfp* p = view_[key].get()) return *p;  // luồng khác vừa tính xong
++  MOC_TRONG(NFP); // measure
+   Placed pa, pb;
+   pa.tmpl = &shapes_->t[a];
+   pb.tmpl = &shapes_->t[b];
+@@ -514,6 +516,7 @@ const Nfp& NfpTable::make(int a, int b) const {
+       auto old = std::make_unique<Nfp>();
+       if (old->load(file, root_)) return old;
+     }
++    MOC_DEM(PAIRS_BUILT, 1); // measure
+     auto f = std::make_unique<const Nfp>(pa.tmpl->pts, pb.tmpl->pts, [&](double tx, double ty, double step, int n, float* out) {
+       overlap_proxy_row(*pa.tmpl, *pb.tmpl, kGap, tx, ty, step, n, out);
+       for (int k = 0; k < n; ++k) out[k] *= static_cast<float>(k_size);
+diff --git a/solver_cpp/src/search.cpp b/solver_cpp/src/search.cpp
+--- a/solver_cpp/src/search.cpp
++++ b/solver_cpp/src/search.cpp
+@@ -1,5 +1,6 @@
+ #include "search.hpp"
+ #include "nen_xoay.hpp"
++#include "moc.hpp" // measure
+ 
+ #include <algorithm>
+ #include <array>
+@@ -187,6 +188,7 @@ void Searcher::place_lbf(Layout& L, int type, double& front) {
+ 
+ // Left-bottom gravity: slides every item (left to right) as far left/down as it stays collision-free.
+ void Searcher::compact(Layout& L) {
++  MOC_TRONG(GRAVITY); // measure
+   std::vector<int> order(L.items.size());
+   for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<int>(i);
+   std::sort(order.begin(), order.end(), [&](int a, int b) { return L.geo[a].box.x0 < L.geo[b].box.x0; });
+@@ -258,6 +260,7 @@ void Searcher::build_initial(Layout& L, int n_sets) {
+ bool Searcher::scan_move(Layout& L, int i, Pose& best, double& best_c) {
+   const PieceType& t = inst_.types[L.items[i].type];
+   if (P_.scan_lines <= 0 || win_x0_ > 0.0 || !best_g_.tmpl || !best_g_.tmpl->nfp) return false;
++  MOC_TRONG(ANYWHERE); // measure
+   double at[8];
+   for (int k = 0; k < P_.scan_lines && best_c > 0; ++k) {
+     const double th = choose_angle(t);
+@@ -272,6 +275,7 @@ bool Searcher::scan_move(Layout& L, int i, Pose& best, double& best_c) {
+     const int ax = local ? k & 1 : axis;
+     const double fixed = ax == 0 ? (local ? std::clamp(best.y, y0, y1) : y0 + rng_.uni() * (y1 - y0))
+                                  : (local ? std::clamp(best.x, x0, x1) : x0 + rng_.uni() * (x1 - x0));
++    MOC_DEM(LINES, 1); // measure
+     const int got = L.line_minima(i, tm, ax, fixed, ax == 0 ? x0 : y0, ax == 0 ? x1 : y1, at, P_.scan_top);
+     for (int m = 0; m < got && best_c > 0; ++m) {
+       ++st_.evals;
+@@ -292,10 +296,13 @@ void Searcher::move_item(Layout& L, int i) {
+   const PieceType& t = inst_.types[L.items[i].type];
+   Pose best = L.items[i].pose;
+   best_g_ = L.geo[i];
++  MOC_TRONG(ORDER); // measure
+   double best_c = L.current_cost(i);
++  MOC_LAM(const double moc_v0 = best_c); // measure
+   ++st_.moves;
+   const bool scanned = scan_move(L, i, best, best_c);
+   const int n_box = scanned ? 0 : P_.container_samples, n_near = scanned ? P_.scan_focused : P_.focused_samples;
++  MOC_LAM(if (!scanned) moc::L.sang(moc::L.loi, moc::ANYWHERE)); // measure
+   for (int k = 0; k < n_box && best_c > 0; ++k) {
+     ++st_.evals;
+     const double th = choose_angle(t);
+@@ -344,6 +351,8 @@ void Searcher::move_item(Layout& L, int i) {
+     }
+   }
+   const int half_f = n_near / 2;
++  MOC_VAO(NEAR); // measure
++  MOC_LAM(const double moc_v1 = best_c); // measure
+   for (int k = 0; k < n_near && best_c > 0; ++k) {
+     ++st_.evals;
+     const double sigma = (k < half_f ? 0.25 : 0.04) * t.size;
+@@ -373,7 +382,11 @@ void Searcher::move_item(Layout& L, int i) {
+       best_g_ = cand_;
+     }
+   }
++  MOC_VAO(FINE); // measure
++  MOC_LAM(const double moc_v2 = best_c); // measure
+   refine(L, i, best, best_g_, best_c);
++  MOC_DOI(moc_v0, moc_v0 - (moc_v1 - moc_v2), moc_v2, moc_v2, best_c); // measure
++  MOC_VAO(PLACE); // measure
+   L.set_pose(i, best, best_g_);
+ }
+ 
+@@ -410,6 +423,7 @@ void Searcher::refine(Layout& L, int i, Pose& p, Placed& g, double& cost) {
+         }
+         if (near) {
+           const double c = L.focus_eval(x, y, cost);
++          MOC_GIA(c > cost); // measure
+           if (c >= cost) continue;
+           cost = c;
+           p.x += dx;
+@@ -445,6 +459,7 @@ bool Searcher::separate(Layout& L) {
+   if (L.n_pairs() == 0) return true;
+   ++st_.seps;
+   L.reset_weights();
++  MOC_TRONG(MEASURE_ALL); // measure
+   std::vector<Item> best_items = L.items;
+   double best_ov = L.total_overlap();
+   std::vector<int> order;
+@@ -458,12 +473,14 @@ bool Searcher::separate(Layout& L) {
+     L.rebuild(R.items, R.strip);
+     return L.n_pairs() == 0;
+   };
++  MOC_VAO(ROUND); // measure
+   for (int strike = 0; strike < P_.sep_strikes && !dl_.expired(); ++strike) {
+     int no_imp = 0;
+     while (no_imp < P_.sep_no_improve && !dl_.expired()) {
+       order.clear();
+       for (int i = 0; i < static_cast<int>(L.items.size()); ++i)
+         if (L.colliding(i) && !is_fixed(i)) order.push_back(i);
++      MOC_DEM(ROUNDS, 1); // measure
+       for (size_t k = order.size(); k > 1; --k) std::swap(order[k - 1], order[rng_.below(k)]);
+       for (size_t k = 0; k < order.size(); ++k) {
+         if ((k & 15) == 15 && dl_.expired()) break;
+@@ -482,9 +499,13 @@ bool Searcher::separate(Layout& L) {
+         ++no_imp;
+         if (no_imp == P_.nen_wait && repair()) return true;
+       }
++      MOC_VAO(REWEIGH); // measure
+       L.update_weights(P_.w_low, P_.w_high, P_.w_decay);
++      MOC_VAO(ROUND); // measure
+     }
++    MOC_VAO(RESTORE); // measure
+     L.rebuild(best_items, L.strip);
++    MOC_VAO(ROUND); // measure
+   }
+   return L.n_pairs() == 0 || repair();
+ }
+@@ -533,6 +554,7 @@ bool Searcher::refill_tail(Layout& L, double new_strip) {
+ 
+ // Removes `old - new` mm of strip, either as a vertical slice biased toward sparse columns or proportionally.
+ void Searcher::squeeze(Layout& L, double new_strip) {
++  MOC_TRONG(SETUP); // measure
+   if (P_.don > 0 && !L.periodic && fixed_.empty() && rng_.uni() < P_.don && refill_tail(L, new_strip)) return;
+   const double old = L.strip, delta = old - new_strip;
+   const bool slice = rng_.uni() < 0.7;
+@@ -592,14 +614,17 @@ bool Searcher::nen(Layout& T, Deadline dl, double limit, int max_it) {
+   np.min_strip = pin_floor_;
+   if (max_it > 0) np.max_it = max_it;
+   if (in_anneal_) np.tr = P_.luyen_tr, np.sweeps = P_.luyen_quet;
++  MOC_TRONG(QP); // measure
+   if (limit <= 0) return nen_xoay(T, np, dl, fix);
+   if (T.n_pairs() > P_.nen_pairs) return false;
+   ++st_.nen_try;
++  MOC_DEM(QP_THU, 1); // measure
+   static const bool vet = std::getenv("GLS_QP") != nullptr;
+   const int np0 = T.n_pairs();
+   const double ov0 = T.total_overlap(), len0 = T.strip;
+   const auto t0 = std::chrono::steady_clock::now();
+   const bool ok = nen_xoay(T, np, dl, fix);
++  MOC_LAM(if (ok) moc::dem(moc::QP_DUOC, 1)); // measure
+   if (vet) std::fprintf(stderr, "QP %d %.5f %.2f %.2f %d %.4f %.2f\n", np0, ov0, len0, limit, ok, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), T.strip);
+   st_.nen_ok += ok;
+   return ok;
+@@ -608,6 +633,7 @@ bool Searcher::nen(Layout& T, Deadline dl, double limit, int max_it) {
+ // Shrinks the (feasible) strip of T toward `goal` by squeeze + separate (+ compaction).
+ // Returns true when T.strip <= goal; T is always left feasible.
+ bool Searcher::shrink_to(Layout& T, double goal, TileShared* coop) {
++  MOC_TRONG(PLAN); // measure
+   double step = P_.shrink_init * T.strip;
+   int fails = 0;
+   if (coop) coop->offer(T.strip, T.items);
+@@ -628,6 +654,8 @@ bool Searcher::shrink_to(Layout& T, double goal, TileShared* coop) {
+     if (target >= T.strip) break;
+     const std::vector<Item> saved = T.items;
+     const double saved_strip = T.strip;
++    MOC_THU(moc_t, "so_do", "co", target); // measure
++    MOC_SO(moc_t, "dai0", saved_strip); // measure
+     squeeze(T, target);
+     const auto t_sep = std::chrono::steady_clock::now();
+     nen_limit_ = P_.nen >= 2 && (fixed_.empty() || pinned_) && goal <= 0 ? saved_strip - 0.02 : 0.0;
+@@ -642,6 +670,10 @@ bool Searcher::shrink_to(Layout& T, double goal, TileShared* coop) {
+       std::fprintf(stderr, "  shrink: strip %.1f -> %.1f %s, now %.1f (%.2fs, %zu items)\n", saved_strip, target,
+                    ok ? "ok" : "FAIL", T.strip,
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t_sep).count(), T.items.size());
++    MOC_THO(moc_t, "duoc", ok ? "true" : "false"); // measure
++    MOC_SO(moc_t, "con_chong", T.total_overlap()); // measure
++    MOC_SO(moc_t, "dai1", ok ? T.strip : NAN); // measure
++    MOC_XONG(moc_t); // measure
+     if (ok) {
+       if (coop) coop->offer(T.strip, T.items);
+       step = std::min(max_step, 1.5 * step);
+@@ -697,10 +729,16 @@ double Searcher::shrink_window(Layout& T, const std::vector<char>& fix, double s
+       }
+     }
+     T.rebuild(its, strip - step);
++    MOC_THU(moc_t, "so_do", "khung", strip - step); // measure
++    MOC_SO(moc_t, "dai0", strip); // measure
+     nen_limit_ = P_.nen >= 2 ? strip - 0.02 : 0.0;
+     bool ok = separate(T);
+     if (!ok && step <= min_step && P_.pool_tries > 0) ok = persist(T);
+     nen_limit_ = 0;
++    MOC_THO(moc_t, "duoc", ok ? "true" : "false"); // measure
++    MOC_SO(moc_t, "con_chong", T.total_overlap()); // measure
++    MOC_SO(moc_t, "dai1", ok ? T.strip : NAN); // measure
++    MOC_XONG(moc_t); // measure
+     if (ok) {
+       if (P_.nen >= 3) nen(T, dl_);  // rút tiếp phần còn hở trong đoạn
+       gained += strip - T.strip;
+@@ -728,6 +766,7 @@ void Searcher::disrupt(Layout& T) {
+ // Localized Ruin-and-Recreate (LNS) inside a vertical band: escapes macro-topology traps that
+ // single-pair swaps cannot break, while preserving strict grainline angles via choose_angle().
+ bool Searcher::ruin_band(Layout& T) {
++  MOC_TRONG(DISRUPT); // measure
+   if ((!fixed_.empty() && !pinned_) || T.items.size() < 12) return false;
+   const double xc = rng_.uni() * T.strip;
+   const double hw = (0.14 + 0.10 * rng_.uni()) * T.strip;
+@@ -858,6 +897,7 @@ bool Searcher::find_void(const Layout& T, double out[3]) {
+ 
+ // Thoát kẹt quanh một hốc lớn (không đụng mảnh khóa, giữ nguyên thứ tự mảnh): xem SearchParams::void_ops.
+ bool Searcher::void_move(Layout& T) {
++  MOC_TRONG(DISRUPT); // measure
+   int ops[3], n_ops = 0;
+   for (int b : {1, 2, 4})
+     if (P_.void_ops & b) ops[n_ops++] = b;
+@@ -988,6 +1028,7 @@ bool Searcher::persist(Layout& T) {
+ 
+ // Swaps the poses of two large items of different types (rebuilds T); false if no swap fits.
+ bool Searcher::swap_large(Layout& T) {
++  MOC_TRONG(DISRUPT); // measure
+   std::vector<int> idx;
+   idx.reserve(T.items.size());
+   for (size_t i = 0; i < T.items.size(); ++i)
+@@ -1052,6 +1093,7 @@ bool Searcher::swap_large(Layout& T) {
+ // Local ruin-and-recreate around the most heavily penalized colliding item (works even when all large
+ // items share the same type). Moves the hotspot item and up to 2 colliding neighbors to fresh poses.
+ bool Searcher::disrupt_hotspot(Layout& T) {
++  MOC_TRONG(DISRUPT); // measure
+   if (T.items.empty()) return false;
+   int hot = -1;
+   double best_score = -1.0;
+@@ -1328,6 +1370,7 @@ void Searcher::continue_strip(Layout& L, TileShared* coop) {
+ 
+ // Đổi chỗ hai mảnh khác loại nhưng cỡ gần nhau (cùng một chi tiết ở hai cỡ, hay hai chi tiết giống nhau): chồng ít nên dễ gỡ.
+ bool Searcher::swap_near(Layout& T) {
++  MOC_TRONG(DISRUPT); // measure
+   const int n = static_cast<int>(T.items.size());
+   if (n < 2) return false;
+   int bi = -1, bj = -1;
+@@ -1409,6 +1452,7 @@ bool Searcher::local_qp(Layout& L, const std::vector<Item>& before, double len,
+ 
+ void Searcher::anneal_strip(Layout& L, TileShared* coop) {
+   using Clock = std::chrono::steady_clock;
++  MOC_TRONG(ANNEAL); // measure
+   const auto start = Clock::now();
+   const double span = std::max(1e-3, std::chrono::duration<double>(dl_.t - start).count());
+   const double T0 = P_.luyen;  // mm
+@@ -1488,6 +1532,8 @@ void Searcher::anneal_strip(Layout& L, TileShared* coop) {
+   }
+   P_ = keep;
+   in_anneal_ = false;
++  MOC_LAM(std::string moc_p; for (int k = 0; k < kOps; ++k) moc_p += (k ? ",[" : "[") + std::to_string(tried[k]) + "," + std::to_string(took[k]) + "," + std::to_string(better[k]) + "," + moc::so_json(cost[k]) + "]"); // measure
++  MOC_X("anneal", ",\"phep\":[" + moc_p + "],\"xao\":" + moc::so_json(part[0]) + ",\"go\":" + moc::so_json(part[1]) + ",\"qp_duoc\":" + moc::so_json(part[2]) + ",\"qp_hong\":" + moc::so_json(part[3])); // measure
+   if (P_.trace) {
+     std::fprintf(stderr, "  luyen: xao %.2f, go %.2f, qp duoc %.2f, qp hong %.2f\n", part[0], part[1], part[2], part[3]);
+     for (int o = 0; o < 2; ++o) {
+diff --git a/solver_cpp/src/so_do.cpp b/solver_cpp/src/so_do.cpp
+--- a/solver_cpp/src/so_do.cpp
++++ b/solver_cpp/src/so_do.cpp
+@@ -27,6 +27,7 @@
+ #include <vector>
+ 
+ #include "hang.hpp"
++#include "moc.hpp" // measure
+ #include "json.hpp"
+ #include "learned.hpp"
+ #include "nen_xoay.hpp"
+@@ -845,6 +846,7 @@ struct Marker {
+ 
+ void window_worker(const Instance& inst, const SearchParams& P, uint64_t seed, Deadline dl, double w_lo, double w_hi,
+                    double min_step, double p_end, Marker& M) {
++  MOC_TRONG(SEGMENT); // measure
+   Rng rng(seed * 0x9E3779B97F4A7C15ULL + 11);
+   const SearchParams& Q = P;
+   Placed g;
+@@ -1061,6 +1063,7 @@ int check_nfp(const Instance& inst, int n, uint64_t seed) {
+ 
+ int run(const std::string& in, const std::string& out, const Opts& a) {
+   const auto t0 = Clock::now();
++  MOC_TRONG_LOI("so_do", SETUP); // measure
+   const Deadline dl = after(a.time - std::min(2.0, 0.05 * a.time));
+   auto log = [&](const char* fmt, auto... v) {
+     if (a.quiet) return;
+@@ -1242,6 +1245,7 @@ int run(const std::string& in, const std::string& out, const Opts& a) {
+     inst = gom.inst;
+     log("gom %zu kiểu chồng mảnh mỏng, %zu kiểu cặp mảnh có khấc", stacks, gom.parts.size() - stacks);
+   } else if (!from_start) {  // mảnh ghép để chèn hoặc dựng khối: chỉ bỏ cặp lớn khi không dùng pack_straight (không có phần dư tuần hoàn)
++    MOC_TRONG(PAIRS); // measure
+     const bool pure_rows = hang && row_threads == 1 && left_pool.empty();
+     pr = make_pairs(inst, pp, 0.05, 2, std::min(5.0, 0.03 * a.time), a.stack > 0,
+                     std::min(24, 8 * static_cast<int>(o.sets.size()) * (o.dir == Dir::MoiBo ? 2 : 1)), pure_rows);
+@@ -1313,11 +1317,13 @@ int run(const std::string& in, const std::string& out, const Opts& a) {
+     for (int k = 0; k < threads; ++k)
+       pool.emplace_back([&, k] {
+         try {
++          MOC_TRONG_LOI("so_do", OTHER); // measure
+           fn(k);
+         } catch (const std::exception& e) {
+           std::fprintf(stderr, "luồng %d dừng: %s\n", k, e.what());
+         }
+       });
++    MOC_TRONG(CHO); // measure
+     for (auto& th : pool) th.join();
+   };
+   if (!a.load_start.empty()) {
+@@ -1335,6 +1341,7 @@ int run(const std::string& in, const std::string& out, const Opts& a) {
+     F.sep_no_improve = a.fix_ni;
+     F.sep_strikes = 1;
+     parallel([&](int k) {
++      MOC_TRONG(SETUP); // measure
+       for (int step = 0; step < 40 && step < level && !fix.expired(); ++step) {
+         const double grow = 1 + 0.003 * step * (1 + 0.1 * step);
+         Layout L(inst, s.len * grow + 1e-6);
+@@ -1371,11 +1378,14 @@ int run(const std::string& in, const std::string& out, const Opts& a) {
+       return build_start(o, k % 4 < a.pairs && !pr.parts.empty() ? &pr : nullptr, P, seed, jobs[k], d);
+     };
+     const bool rows = row_threads == 1 || (row_threads == 3 ? k % 2 == 0 : k % 4 != 3);
++    MOC_TRONG(BUILD); // measure
+     starts[k] = hang && rows ? by_rows(dl1) : by_blocks(dl1);
+   });
+   std::sort(starts.begin(), starts.end(), [](const Start& x, const Start& y) { return x.len < y.len; });
+   for (const Start& s : starts) log("khối x%d: dài %.1f, độ phủ %.2f%%", s.copies, s.len, 100 * total / inst.W / s.len);
+   if (!a.save_start.empty() && !starts.empty()) save_items(a.save_start, starts[0].copies, starts[0].len, expand_pairs(gom, starts[0].items));
++  MOC_MARK("built", "nest"); // measure
++  MOC_X("built", ",\"dai\":" + moc::so_json(starts.empty() ? NAN : starts[0].len) + ",\"tiep\":" + (from_start ? "true" : "false") + ",\"xin_luong\":" + std::to_string(threads)); // measure
+   if (starts.empty() || starts[0].items.empty()) throw std::runtime_error("không dựng được bản vẽ");
+ 
+   // Bước 2: mọi luồng cùng ép ngắn cả bản vẽ, luôn chia sẻ bản tốt nhất.
+@@ -1400,6 +1410,7 @@ int run(const std::string& in, const std::string& out, const Opts& a) {
+     });
+     log("ép từng đoạn: %d lượt, %d thành công, %d bỏ vì trùng, rút %.1f mm, còn %.1f (%.2f%%)", M.tries, M.wins, M.stale,
+         M.gain, M.strip, 100 * total / inst.W / M.strip);
++    MOC_X("windows", ",\"luot\":" + std::to_string(M.tries) + ",\"duoc\":" + std::to_string(M.wins) + ",\"trung\":" + std::to_string(M.stale) + ",\"rut\":" + moc::so_json(M.gain) + ",\"dai\":" + moc::so_json(M.strip)); // measure
+     Start s;
+     s.items = M.items;
+     s.len = M.strip;
+@@ -1410,7 +1421,9 @@ int run(const std::string& in, const std::string& out, const Opts& a) {
+   Qw.sep_no_improve = a.win_ni;
+   Qw.sep_strikes = a.win_strikes;
+   Qw.nen = a.win_nen;
++  MOC_MARK("windows", "nest"); // measure
+   if (win > 0) press_windows(Qw, win * left_s(dl), 6151ULL);
++  MOC_MARK("windows_end", "nest"); // measure
+   if (a.win2 > 0) {
+     const double secs = a.win2 * left_s(dl);
+     const Deadline d2 = after(secs);
+@@ -1433,6 +1446,7 @@ int run(const std::string& in, const std::string& out, const Opts& a) {
+     for (Start& s : starts) s.items = expand_pairs(gom, s.items);
+   TileShared sh;
+   parallel([&](int k) {
++    MOC_TRONG(PLAN); // measure
+     const Start& s = starts[0];
+     SearchParams Q = P;
+     Q.shrink_min = a.step_mm / s.len;
+@@ -1444,9 +1458,21 @@ int run(const std::string& in, const std::string& out, const Opts& a) {
+     if (L.n_pairs() > 0 && !S.separate(L)) return;
+     if (luyen) {
+       Searcher A(inst, Q, a.seed * 7919ULL + 31ULL * k + 6, after(a.luyen_phan * left_s(dl)));
++      MOC_DONG(moc_a, "stage"); // measure
++      MOC_CHU(moc_a, "ai", "so_do"); // measure
++      MOC_CHU(moc_a, "ten", "anneal"); // measure
++      MOC_SO(moc_a, "dai0", L.strip); // measure
+       A.anneal_strip(L, &sh);
++      MOC_SO(moc_a, "dai1", L.strip); // measure
++      MOC_XONG(moc_a); // measure
+     }
++    MOC_DONG(moc_b, "stage"); // measure
++    MOC_CHU(moc_b, "ai", "so_do"); // measure
++    MOC_CHU(moc_b, "ten", "shrink"); // measure
++    MOC_SO(moc_b, "dai0", L.strip); // measure
+     S.continue_strip(L, &sh);
++    MOC_SO(moc_b, "dai1", L.strip); // measure
++    MOC_XONG(moc_b); // measure
+     log("luồng %d: %lld phép thử, %lld lần gỡ chồng (%lld được)", k, S.stats().evals, S.stats().seps, S.stats().sep_ok);
+   });
+ 
+@@ -1457,14 +1483,18 @@ int run(const std::string& in, const std::string& out, const Opts& a) {
+   cands.push_back(pack_columns(inst, singles(counts_of(o, o.sets))));  // phương án cuối: luôn hợp lệ, không bao giờ ra tay trắng
+   for (std::vector<Item>& c : cands) {
+     if (c.empty()) continue;
++    MOC_TRONG(REAL_EDGES); // measure
++    MOC_DEM(REAL_CHECKS, 1); // measure
+     const double len = settle(inst, c);
+     if (len <= 0) {
++      MOC_DEM(REAL_FAILED, 1); // measure
+       std::fprintf(stderr, "bản vẽ không qua kiểm tra chính xác, dùng bản kế tiếp\n");
+       continue;
+     }
+     const double secs = std::chrono::duration<double>(Clock::now() - t0).count();
+     log("xong: dài %.1f mm, độ phủ %.2f%%%s", len, 100 * total / inst.W / len,
+         o.max_L > 0 && len > o.max_L ? " (VƯỢT max_L)" : "");
++    MOC_MARK("write", "nest"); // measure
+     write_order(out, o, c, len, total, secs);
+     if (!a.save_best.empty()) {  // dời theo hình dùng khi tìm kiếm, để lần sau nạp lại không chạm mép
+       double x0 = 0;

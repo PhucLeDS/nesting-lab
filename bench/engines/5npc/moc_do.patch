@@ -1,0 +1,543 @@
+diff --git a/src/bin/hpfn-final.rs b/src/bin/hpfn-final.rs
+--- a/src/bin/hpfn-final.rs
++++ b/src/bin/hpfn-final.rs
+@@ -258,6 +258,8 @@ fn run(cli: Cli) -> CliResult<()> {
+         Cli::Nest { order, .. } | Cli::Plan { order, .. } | Cli::Check { order, .. } => order,
+     };
+     let input = fs::canonicalize(path)?;
++    #[cfg(feature = "measure")]
++    sparrow::moc::mark("read", "read");
+     let mut text = fs::read_to_string(path)?;
+     if let Cli::Variant { width, order, .. } = &cli {
+         let counts = order.as_deref().map(parse_counts).transpose()?;
+@@ -445,6 +447,8 @@ fn run(cli: Cli) -> CliResult<()> {
+             }
+             let start = Instant::now();
+             let elapsed = || start.elapsed().as_secs_f64();
++            #[cfg(feature = "measure")]
++            sparrow::moc::mark("search", "plan");
+             let plans =
+                 Search::run(
+                     &order,
+@@ -456,6 +460,8 @@ fn run(cli: Cli) -> CliResult<()> {
+                     |update| match update {
+                         Update::Log(message) => eprintln!("{message}"),
+                         Update::Plan(p) => {
++                            #[cfg(feature = "measure")]
++                            sparrow::moc::x("plan", &format!(",\"from\":\"search\",\"vai_mm\":{:.3},\"hieu_suat\":{:.6},\"ke_hoach\":{:?}", p.a.fabric, metrics(&order, &p.a.plan, 0.).overall_efficiency_pct, p.a.plan.lines.iter().map(|l| [l.marker.ratio.iter().sum::<u32>(), l.spreads.iter().sum::<u32>()]).collect::<Vec<_>>()));
+                             let m = metrics(&order, &p.a.plan, 0.);
+                             eprintln!(
+                                 "{}",
+@@ -465,6 +471,10 @@ fn run(cli: Cli) -> CliResult<()> {
+                         }
+                     },
+                 )?;
++            #[cfg(feature = "measure")]
++            sparrow::moc::mark("search_end", "certify");
++            #[cfg(feature = "measure")]
++            sparrow::moc::mark("certify", "certify");
+             let mut report = json!({"file":file, "mode":mode, "elapsed":elapsed(),
+                 "limits":{"max_plies":limits.max_plies, "max_sets":limits.max_sets, "table_len":limits.table_len}});
+             fs::create_dir_all(&out)?;
+@@ -491,6 +501,10 @@ fn run(cli: Cli) -> CliResult<()> {
+                     }
+                 };
+             }
++            #[cfg(feature = "measure")]
++            sparrow::moc::mark("exit", "idle");
++            #[cfg(feature = "measure")]
++            sparrow::moc::xa();
+             println!("{report}");
+         }
+     }
+diff --git a/src/compact.rs b/src/compact.rs
+--- a/src/compact.rs
++++ b/src/compact.rs
+@@ -257,6 +257,8 @@ pub fn compact(
+             best = Some(m);
+         }
+     }
++    #[cfg(feature = "measure")]
++    if best.is_some() { sparrow::moc::nho(sparrow::moc::toi(), best_length); }
+     if stop.load(Ordering::Acquire) {
+         None
+     } else {
+diff --git a/src/nest.rs b/src/nest.rs
+--- a/src/nest.rs
++++ b/src/nest.rs
+@@ -695,6 +695,12 @@ impl Nester for SparrowNester {
+         deadline: std::time::Instant,
+         stop: &AtomicBool,
+     ) -> Option<Marker> {
++        #[cfg(feature = "measure")]
++        let _moc_s = sparrow::moc::trong_loi("nen", sparrow::moc::LP);
++        #[cfg(feature = "measure")]
++        let mut moc_d = sparrow::moc::dong("lp");
++        #[cfg(feature = "measure")]
++        moc_d.so("dai0", marker.length);
+         crate::compact::compact(order, marker, limits, deadline, stop)
+     }
+ 
+@@ -704,6 +710,8 @@ impl Nester for SparrowNester {
+         req: &NestRequest,
+         flag: &AtomicBool,
+     ) -> Result<Marker, NestError> {
++        #[cfg(feature = "measure")]
++        let _moc_c = sparrow::moc::dong("core");
+         self.nest_with_poll(order, req, flag, &|| {})
+     }
+ }
+@@ -724,11 +732,15 @@ impl SparrowNester {
+         if !self.gap.is_finite() || self.gap < 0. || req.max_len.is_some_and(|v| !v.is_finite()) {
+             return Err(internal("invalid gap or length limit"));
+         }
++        #[cfg(feature = "measure")]
++        let moc_cha = sparrow::moc::toi();
+         let pool = rayon::ThreadPoolBuilder::new()
+             .num_threads(1)
+             .build()
+             .map_err(internal)?;
+         pool.install(|| {
++            #[cfg(feature = "measure")]
++            let _moc_l = sparrow::moc::trong_loi("sparrow", sparrow::moc::SETUP);
+             let mut stop = Stop {
+                 flag,
+                 deadline: None,
+@@ -750,6 +762,8 @@ impl SparrowNester {
+             };
+             let result = search.run(&mut stop);
+             if let Some(best) = search.best {
++                #[cfg(feature = "measure")]
++                sparrow::moc::nho(moc_cha, best.length);
+                 return Ok(best);
+             }
+             stop.check()?;
+diff --git a/src/pack.rs b/src/pack.rs
+--- a/src/pack.rs
++++ b/src/pack.rs
+@@ -230,6 +230,8 @@ impl Nester for PackNester {
+                     })
+                     .collect::<Vec<_>>()
+             });
++            #[cfg(feature = "measure")]
++            let moc_c = sparrow::moc::dong("core");
+             let result = period::strip(
+                 &inst,
+                 start.as_deref(),
+@@ -239,6 +241,8 @@ impl Nester for PackNester {
+                 symmetric,
+                 clock,
+             );
++            #[cfg(feature = "measure")]
++            drop(moc_c);
+             if let Some((_, poses)) = result {
+                 let keys = groups.iter().flat_map(|g| {
+                     let count = if symmetric { 1 } else { g.keys.len() };
+@@ -280,6 +284,8 @@ impl Nester for PackNester {
+                         *p = snap(order, *p);
+                     }
+                 }
++                #[cfg(feature = "measure")]
++                let _moc_r = sparrow::moc::trong_loi("period", sparrow::moc::REAL_EDGES);
+                 let m = marker(placed);
+                 if best.as_ref().is_none_or(|old| m.length < old.length) {
+                     match settle(m) {
+@@ -307,6 +313,8 @@ impl Nester for PackNester {
+                 best: Some(best.length),
+             });
+         }
++        #[cfg(feature = "measure")]
++        sparrow::moc::nho(sparrow::moc::toi(), best.length);
+         Ok(best)
+     }
+ }
+@@ -365,6 +373,10 @@ impl Nester for DuoNester {
+         req: &NestRequest,
+         stop: &AtomicBool,
+     ) -> Result<Marker, NestError> {
++        #[cfg(feature = "measure")]
++        let mut moc_n = sparrow::moc::dong("nest");
++        #[cfg(feature = "measure")]
++        { moc_n.chu("ai", if self.packs(order, req) { "period" } else { "sparrow" }).so("bo", req.ratio.iter().sum::<u32>()).tho("phoi", format!("{:?}", req.ratio)).so("xin_s", req.seconds).chu("kieu", if req.use_symmetry(order) { "doi" } else if req.start.is_some() { "tiep" } else { "moi" }).so("dai0", Bounds::of(req.start.iter().flatten().flat_map(|&p| vertices(order, p))).hi[0]); }
+         if !self.packs(order, req) {
+             return SparrowNester::default().nest(order, req, stop);
+         }
+diff --git a/src/period/mod.rs b/src/period/mod.rs
+--- a/src/period/mod.rs
++++ b/src/period/mod.rs
+@@ -1315,11 +1315,17 @@ impl<'a> Pack<'a> {
+         if self.plain {
+             return self.plain_cost(i, p, limit);
+         }
++        #[cfg(feature = "measure")]
++        let mut moc_lap = sparrow::moc::mau();
+         let b = self.form(i).bounds(p);
+         let first = self.out_weight[i] * self.outside(i, &b);
+         if first >= limit {
++            #[cfg(feature = "measure")]
++            sparrow::moc::gia(true);
+             return first;
+         }
++        #[cfg(feature = "measure")]
++        sparrow::moc::phan(&mut moc_lap, 0);
+         let mut ring = std::mem::take(&mut self.ring);
+         let [x0, x1, y0, y1] = ring.area;
+         if self.descent == 0 || b[0] < x0 || b[1] > x1 || b[2] < y0 || b[3] > y1 {
+@@ -1335,7 +1341,13 @@ impl<'a> Pack<'a> {
+                     .sort_unstable_by(|a, b| b.guess.total_cmp(&a.guess));
+             }
+         }
++        #[cfg(feature = "measure")]
++        sparrow::moc::phan(&mut moc_lap, 1);
+         let result = self.add_up(i, (p, &b), first, limit, &mut ring);
++        #[cfg(feature = "measure")]
++        sparrow::moc::phan(&mut moc_lap, 2);
++        #[cfg(feature = "measure")]
++        sparrow::moc::gia(result >= limit);
+         self.ring = ring;
+         result
+     }
+@@ -1574,6 +1586,8 @@ impl<'a> Pack<'a> {
+ 
+     /// Move piece `i` to the best place found. False if none is better.
+     fn relocate(&mut self, i: usize) -> bool {
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::ORDER);
+         self.order_pairs(i);
+         let p = self.pose[i];
+         let old = self.cost(i, &p, f64::INFINITY);
+@@ -1588,12 +1602,22 @@ impl<'a> Pack<'a> {
+         };
+         kept.add(old, self.pose[i]);
+         let here = Some(self.bounds[i]);
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::NEAR);
++        #[cfg(feature = "measure")]
++        let mut moc_gan = f64::NAN;
+         for near in std::iter::repeat_n(here, NEAR).chain(std::iter::repeat_n(None, ANYWHERE)) {
++            #[cfg(feature = "measure")]
++            if near.is_none() && sparrow::moc::dang(sparrow::moc::NEAR) { sparrow::moc::vao(sparrow::moc::ANYWHERE); moc_gan = kept.found.first().map_or(f64::INFINITY, |f| f.0); }
+             if let Some(p) = self.sample(i, near) {
+                 let v = self.cost(i, &p, kept.limit());
+                 kept.add(v, p);
+             }
+         }
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::COARSE);
++        #[cfg(feature = "measure")]
++        let moc_xa = kept.found.first().map_or(f64::INFINITY, |f| f.0);
+         for (v, mut p) in kept.found.clone() {
+             let v = self.descend(i, &mut p, v, [0.25 * side, 0.02 * side], [0.0873, 0.01745]);
+             kept.add(v, p);
+@@ -1602,6 +1626,10 @@ impl<'a> Pack<'a> {
+         let Some(&(v, mut p)) = kept.found.first() else {
+             return false;
+         };
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::FINE);
++        #[cfg(feature = "measure")]
++        let moc_tho = v;
+         let v = self.descend(
+             i,
+             &mut p,
+@@ -1609,6 +1637,10 @@ impl<'a> Pack<'a> {
+             [0.005 * side, 0.001 * side],
+             [0.00873, 0.000873],
+         );
++        #[cfg(feature = "measure")]
++        sparrow::moc::doi([old, moc_gan, moc_xa, moc_tho, v]);
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::PLACE);
+         if v >= old {
+             return false;
+         }
+@@ -1651,6 +1683,8 @@ impl<'a> Pack<'a> {
+         clock: &Clock,
+         team: Option<&Team>,
+     ) -> bool {
++        #[cfg(feature = "measure")]
++        sparrow::moc::vao(sparrow::moc::MEASURE_ALL);
+         self.weight.fill(1.);
+         self.out_weight.fill(1.);
+         let mut sum = self.measure_all();
+@@ -1666,6 +1700,10 @@ impl<'a> Pack<'a> {
+                 if clock.out() || team.is_some_and(|t| t.beats(self.length)) {
+                     return false;
+                 }
++                #[cfg(feature = "measure")]
++                sparrow::moc::vao(sparrow::moc::ROUND);
++                #[cfg(feature = "measure")]
++                sparrow::moc::dem(sparrow::moc::ROUNDS, 1);
+                 order.clear();
+                 order.extend((0..self.free).filter(|&i| self.collides(i)));
+                 for k in (1..order.len()).rev() {
+@@ -1679,6 +1717,8 @@ impl<'a> Pack<'a> {
+                         self.relocate(i);
+                     }
+                 }
++                #[cfg(feature = "measure")]
++                sparrow::moc::vao(sparrow::moc::ROUND);
+                 sum = self.total();
+                 if sum <= 0. {
+                     sum = self.measure_all();
+@@ -1694,8 +1734,12 @@ impl<'a> Pack<'a> {
+                 } else {
+                     idle += 1;
+                 }
++                #[cfg(feature = "measure")]
++                sparrow::moc::vao(sparrow::moc::REWEIGH);
+                 self.reweigh();
+             }
++            #[cfg(feature = "measure")]
++            sparrow::moc::vao(sparrow::moc::RESTORE);
+             struck = if self.best.0 >= 0.98 * start {
+                 struck + 1
+             } else {
+@@ -1721,6 +1765,8 @@ impl<'a> Pack<'a> {
+             if !self.separate(patience, strikes, clock, team) {
+                 return false;
+             }
++            #[cfg(feature = "measure")]
++            sparrow::moc::vao(sparrow::moc::REAL_EDGES);
+             if self.keeps_gap(clock) {
+                 return true;
+             }
+@@ -1767,6 +1813,10 @@ impl<'a> Pack<'a> {
+                 close.push((i, j, self.need - low + MORE_MM));
+             }
+         }
++        #[cfg(feature = "measure")]
++        sparrow::moc::dem(sparrow::moc::REAL_CHECKS, 1);
++        #[cfg(feature = "measure")]
++        sparrow::moc::dem(sparrow::moc::REAL_FAILED, u64::from(!close.is_empty()));
+         for &(i, j, more) in &close {
+             self.extra[i * n + j] += more;
+             self.most_extra = self.most_extra.max(self.extra[i * n + j]);
+@@ -1868,6 +1918,8 @@ impl<'a> Pack<'a> {
+         loop {
+             // A crowded strip may keep improving without clearing. Save time
+             // for the next, wider attempt even if patience never runs out.
++            #[cfg(feature = "measure")]
++            let mut moc_t = sparrow::moc::thu("period", 0, self.length);
+             let clean = if self.open_target.is_some() {
+                 let now = Instant::now();
+                 let attempt = Clock {
+@@ -1878,6 +1930,8 @@ impl<'a> Pack<'a> {
+             } else {
+                 self.clean(PATIENCE, STRIKES, clock, team)
+             };
++            #[cfg(feature = "measure")]
++            { moc_t.tho("duoc", clean).so("con_chong", self.best.0); drop(moc_t); sparrow::moc::vao(sparrow::moc::PLAN); }
+             if clean {
+                 break;
+             }
+@@ -1916,11 +1970,15 @@ impl<'a> Pack<'a> {
+                 pool.clear();
+                 self.shorten(0.001 * best.0);
+             }
++            #[cfg(feature = "measure")]
++            let mut moc_t = sparrow::moc::thu("period", if fast { 1 } else { 2 }, self.length);
+             let done = !self.blocked()
+                 && match fast {
+                     true => self.clean(PATIENCE * 2 / 5, 1, &early, team),
+                     false => self.clean(PATIENCE, STRIKES, &early, team),
+                 };
++            #[cfg(feature = "measure")]
++            { moc_t.tho("duoc", done).so("con_chong", self.best.0); drop(moc_t); sparrow::moc::vao(sparrow::moc::PLAN); }
+             if done {
+                 best = (self.length, self.pose.clone());
+                 pool.clear();
+@@ -1945,6 +2003,8 @@ impl<'a> Pack<'a> {
+             if let Some(team) = team {
+                 team.trade(&mut best);
+             }
++            #[cfg(feature = "measure")]
++            sparrow::moc::vao(sparrow::moc::PLAN);
+             let late = (begin.elapsed().as_secs_f64() / total - EXPLORE) / (1. - EXPLORE);
+             self.pose.clone_from(&best.1);
+             self.length = best.0;
+@@ -1952,7 +2012,11 @@ impl<'a> Pack<'a> {
+             if self.blocked() {
+                 break;
+             }
++            #[cfg(feature = "measure")]
++            let mut moc_t = sparrow::moc::thu("period", 3, self.length);
+             if self.clean(PATIENCE, STRIKES + 1, clock, team) {
++                #[cfg(feature = "measure")]
++                moc_t.tho("duoc", true);
+                 best = (self.length, self.pose.clone());
+             }
+         }
+@@ -2372,6 +2436,8 @@ impl Search<'_> {
+             longest.max(area / (0.5 * height))
+         };
+         let mut small = Vec::new();
++        #[cfg(feature = "measure")]
++        let mut moc_b = sparrow::moc::dong("big_first");
+         if start.is_none() && !first.out() {
+             let size = |i: usize| self.shapes[kinds[i]].area;
+             let cutoff = 0.1 * (0..set.len()).map(size).fold(0., f64::max);
+@@ -2398,6 +2464,10 @@ impl Search<'_> {
+         if clock.out() {
+             return None;
+         }
++        #[cfg(feature = "measure")]
++        moc_b.so("nho", small.len());
++        #[cfg(feature = "measure")]
++        drop(moc_b);
+         let mut pack = Pack::new(self, set, kinds.len(), layout, length, seed);
+         pack.open_target = Some(0.);
+         if start.is_none() && small.is_empty() {
+@@ -2803,6 +2873,8 @@ pub(crate) fn strip(
+         }
+         angles.push(usable);
+     }
++    #[cfg(feature = "measure")]
++    let _moc_l = sparrow::moc::trong_loi("period", sparrow::moc::SETUP);
+     let build = |i: usize| Form::new(&shapes[i], &angles[i], clock);
+     let forms: Vec<_> = if threads == 1 {
+         (0..shapes.len()).map(build).collect::<Option<_>>()?
+diff --git a/vendor/sparrow/src/eval/sep_evaluator.rs b/vendor/sparrow/src/eval/sep_evaluator.rs
+--- a/vendor/sparrow/src/eval/sep_evaluator.rs
++++ b/vendor/sparrow/src/eval/sep_evaluator.rs
+@@ -98,6 +98,8 @@ impl<'a> SampleEvaluator for SeparationEvaluator<'a> {
+     /// Evaluates a transformation. An upper bound can be provided to early terminate the process.
+     /// Algorithm 7 from https://doi.org/10.48550/arXiv.2509.13329
+     fn evaluate_sample(&mut self, dt: DTransformation, upper_bound: Option<SampleEval>) -> SampleEval {
++        #[cfg(feature = "measure")]
++        crate::moc::gia(false);
+         self.n_evals += 1;
+         let cde = self.layout.cde();
+ 
+diff --git a/vendor/sparrow/src/lib.rs b/vendor/sparrow/src/lib.rs
+--- a/vendor/sparrow/src/lib.rs
++++ b/vendor/sparrow/src/lib.rs
+@@ -6,6 +6,8 @@ use jagua_rs::Instant;
+ use numfmt::{Formatter, Precision, Scales};
+ use std::sync::LazyLock;
+ 
++#[cfg(feature = "measure")]
++pub mod moc;
+ pub mod optimizer;
+ pub mod quantify;
+ pub mod sample;
+diff --git a/vendor/sparrow/src/optimizer/separator.rs b/vendor/sparrow/src/optimizer/separator.rs
+--- a/vendor/sparrow/src/optimizer/separator.rs
++++ b/vendor/sparrow/src/optimizer/separator.rs
+@@ -171,6 +171,8 @@ impl Separator {
+         sol_listener.report_separation_progress(progress(0, min_loss));
+         log!(self.config.log_level,"[SEP] separating at width: {:.3} and loss: {} ", self.prob.strip_width(), FMT().fmt2(min_loss));
+ 
++        #[cfg(feature = "measure")]
++        let mut moc_t = crate::moc::thu("sparrow", "co", strip_width);
+         let mut n_strikes = 0;
+         let mut n_iter = 0;
+         let mut sep_stats = SepStats { total_moves: 0, total_evals: 0 };
+@@ -219,6 +221,10 @@ impl Separator {
+ 
+                 sol_listener.report_separation_progress(progress(n_iter + 1, min_loss));
+                 // Update the GLS weights
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::REWEIGH);
++                #[cfg(feature = "measure")]
++                crate::moc::dem(crate::moc::ROUNDS, 1);
+                 self.ct.update_weights();
+                 if self.config.symmetric {
+                     let pairs = pairs(self.prob.layout().placed_items(), self.prob.strip());
+@@ -234,6 +240,8 @@ impl Separator {
+                 // Substantial improvement, reset strike counter
+                 n_strikes = 0;
+             }
++            #[cfg(feature = "measure")]
++            crate::moc::vao(crate::moc::RESTORE);
+             self.rollback(&min_loss_sol.0, Some(&min_loss_sol.1));
+         }
+         let secs = start.elapsed().as_secs_f32();
+@@ -254,6 +262,8 @@ impl Separator {
+             iterations: n_iter,
+         });
+ 
++        #[cfg(feature = "measure")]
++        { moc_t.tho("duoc", self.ct.get_total_loss() == 0.0); drop(moc_t); crate::moc::vao(crate::moc::PLAN); }
+         // Return the best solution found: a feasible one if separation was successful, otherwise the 'least' infeasible one
+         (min_loss_sol.0, min_loss_sol.1)
+     }
+diff --git a/vendor/sparrow/src/optimizer/worker.rs b/vendor/sparrow/src/optimizer/worker.rs
+--- a/vendor/sparrow/src/optimizer/worker.rs
++++ b/vendor/sparrow/src/optimizer/worker.rs
+@@ -34,6 +34,8 @@ impl SeparatorWorker {
+ 
+     /// Algorithm 5 from https://doi.org/10.48550/arXiv.2509.13329
+     pub fn move_items(&mut self, cancelled: impl Fn() -> bool) -> SepStats {
++        #[cfg(feature = "measure")]
++        crate::moc::vao(crate::moc::ROUND);
+         // Collect all colliding items in a random order
+         let candidates = self.prob.layout().placed_items().keys()
+             // HPFN: fixed items can have nonzero loss against movable pieces.
+@@ -54,6 +56,8 @@ impl SeparatorWorker {
+             }
+             // First check if the item is still colliding
+             if self.ct.get_loss(pk) > 0.0 {
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ORDER);
+                 let item = self.prob.layout().placed_items()[pk].item();
+ 
+                 // Create an 'evaluator' to perform collision detection and collision quantification of the samples during the search
+@@ -67,10 +71,18 @@ impl SeparatorWorker {
+                 let (best_sample, n_evals) =
+                     search::search_placement(self.prob.layout(), item, Some(pk), evaluator, self.sample_config, &mut self.rng);
+ 
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::PLACE);
+                 let (new_dt, _eval) = best_sample.expect("search_placement should always return a sample");
+ 
+                 // Move the item to the new position
+                 let moved = self.move_item(pk, new_dt);
++                #[cfg(feature = "measure")]
++                crate::moc::dem(crate::moc::MOVES, 1);
++                #[cfg(feature = "measure")]
++                crate::moc::dem(crate::moc::MOVED, u64::from(moved != pk));
++                #[cfg(feature = "measure")]
++                crate::moc::vao(crate::moc::ROUND);
+                 total_moves += usize::from(moved != pk);
+                 total_evals += n_evals;
+             }
+diff --git a/vendor/sparrow/src/sample/search.rs b/vendor/sparrow/src/sample/search.rs
+--- a/vendor/sparrow/src/sample/search.rs
++++ b/vendor/sparrow/src/sample/search.rs
+@@ -47,6 +47,8 @@ pub(crate) fn search_in(
+     };
+     let container_sampler = UniformBBoxSampler::new(region, item, l.container().outer_cd().bbox());
+ 
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::NEAR); }
+     //Perform the focussed sampling
+     if let Some(focussed_sampler) = focussed_sampler {
+         for _ in 0..sample_config.n_focussed_samples {
+@@ -56,6 +58,8 @@ pub(crate) fn search_in(
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::ANYWHERE); }
+     //Perform the container-wide sampling
+     if let Some(container_sampler) = container_sampler {
+         for _ in 0..sample_config.n_container_samples {
+@@ -65,6 +69,8 @@ pub(crate) fn search_in(
+         }
+     }
+ 
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::COARSE); }
+     //Refine some of the best random samples to a local minimum in two steps:
+ 
+     //1. Do a first refinement of all 'best samples' using coordinate descent
+@@ -74,6 +80,8 @@ pub(crate) fn search_in(
+     }
+ 
+ 
++    #[cfg(feature = "measure")]
++    if ref_pk.is_some() { crate::moc::vao(crate::moc::FINE); }
+     //2. Take the best one and do an even finer coordinate descent refinement
+     let final_sample = best_samples.best().map(|s|
+         refine_coord_desc(s, &mut evaluator, final_refine_cd_config(item), rng)

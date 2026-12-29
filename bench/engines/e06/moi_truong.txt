@@ -1,0 +1,3 @@
+# Đường dẫn tuyệt đối tới lõi cũ. Thiếu thì engine âm thầm lùi về đường dự phòng.
+IU_RUSTIFICATION_BIN=/e10/cay/loi_cu/old/solver/target/release/nest
+IU_CUDA=0

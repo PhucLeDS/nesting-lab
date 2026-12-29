@@ -1,0 +1,520 @@
+diff --git a/cutting-plan-solver/solver/api.py b/cutting-plan-solver/solver/api.py
+--- a/cutting-plan-solver/solver/api.py
++++ b/cutting-plan-solver/solver/api.py
+@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
+ if HERE not in sys.path:
+     sys.path.insert(0, HERE)
+ import cop
++import moc_do  # measure
+ from validator import validate
+ from visualizer import svg
+ 
+@@ -331,6 +332,7 @@ class Core:
+                 self.timed_out = True
+                 raise SolverTimeout("Quá thời hạn tối đa khi dựng bảng hình học NFP.")
+             self.is_ready = tok == ["READY"]
++            moc_do.mark("tables", "plan")  # measure
+ 
+     def add(self, key, items):
+         """items: [(type, set index, rots)] or, for a locked piece, [(type, set index, rots, (angle, tx, ty))]."""
+@@ -535,6 +537,8 @@ def _answer(fn, t0):
+     try:
+         fn(out)
+         out["plans"].sort(key=lambda p: (not p["valid"], -p["kpis"]["util"], p["kpis"]["n_spreads"]))
++        [moc_do.x("phuong_an", ten=q["name"], hop_le=q["valid"], hieu_suat=q["kpis"]["util"], vai_mm=q["kpis"]["fabric_m"] * 1000) for q in out["plans"]]  # measure
++        [moc_do.plan("certify", q["kpis"]["fabric_m"] * 1000, q["kpis"]["util"], [[m["sets"], m["plies"]] for m in q["markers"]]) for q in out["plans"][:1] if q["valid"]]  # measure
+         if not out["plans"] or not out["plans"][0]["valid"]:
+             errs = out["plans"][0]["errors"][:3] if out["plans"] else []
+             fallback_reasons = out.get("reasons") or [
+@@ -578,7 +582,9 @@ def solve_order(data, mode="free_180", max_plies=None, max_sets=None, max_length
+         try:
+             with Core(job, threads, seed, hard_deadline=hard_deadline) as core:
+                 core_ref = core
++                moc_do.mark("measure", "nest")  # measure
+                 fabric = measure_fabric(core, job, limit, left=left)
++                moc_do.x("fabric_model", he_so=fabric.slope, hai_dau_mm=fabric.end_loss, bo=[fabric.lo, fabric.hi])  # measure
+                 out["fabric_model"] = {"slope": round(fabric.slope, 4), "end_loss_mm": round(fabric.end_loss, 1), "sets_range": [fabric.lo, fabric.hi]}
+ 
+                 def propose(**kw):
+@@ -593,14 +599,19 @@ def solve_order(data, mode="free_180", max_plies=None, max_sets=None, max_length
+                     if not plans:
+                         plans.append(("Single-size markers", list(zip(singles, job.order))))
+                 else:
++                    moc_do.mark("plan", "plan")  # measure
+                     plans = propose()
++                    moc_do.x("de_xuat", so=len(plans))  # measure
+                     if not plans:
+                         singles = [tuple(int(i == k) for i in range(len(job.sizes))) for k in range(len(job.sizes))]
+                         plans.append(("Single-size markers", list(zip(singles, job.order))))
+                 jobs = at_least_three(core, plans, job.max_plies)
++                moc_do.x("ung_vien", ke_hoach=[[[m, sum(r), c, sum(map(bool, r))] for r, m, c in j[1]] for j in jobs])  # measure
+                 rem_race = left()
+                 if rem_race > 0.25:
++                    moc_do.mark("race", "nest")  # measure
+                     core.race([[(m, c) for _, m, c in j[1]] for j in jobs], rem_race)
++                    moc_do.mark("race_end", "certify")  # measure
+                 elif not core.timed_out and time.time() < hard_deadline - 0.8:
+                     core.race([[(m, c) for _, m, c in j[1]] for j in jobs], 0.4)
+                 placed = {m: core.placements(m) for j in jobs for _, m, _c in j[1]}
+@@ -613,6 +624,7 @@ def solve_order(data, mode="free_180", max_plies=None, max_sets=None, max_length
+                 core=core_ref,
+                 failed_sizes=failed_sizes,
+             ))
++        moc_do.mark("certify", "certify")  # measure
+         for pname, plan, parts in jobs:
+             if not all(placed.get(m) for _, m, _c in plan):
+                 continue  # a marker without a layout: this plan does not exist
+diff --git a/cutting-plan-solver/solver/core/nest.cpp b/cutting-plan-solver/solver/core/nest.cpp
+--- a/cutting-plan-solver/solver/core/nest.cpp
++++ b/cutting-plan-solver/solver/core/nest.cpp
+@@ -23,6 +23,7 @@
+ #include <string>
+ #include <thread>
+ #include <vector>
++#include "moc.hpp" // measure
+ using namespace std;
+ using Clock = chrono::steady_clock;
+ static Clock::time_point T0 = Clock::now();
+@@ -218,6 +219,7 @@ static double ADOPT = envd("ADOPT", 0.0012);
+ static inline int fid(int a, int b, int rel) { return (b * (b + 1) / 2 + a) * 2 + rel; }
+ 
+ static void buildField(const Shape& A, const Shape& B, int rel, Field& f) {
++    MOC_TRONG_LOI("nest", NFP); // measure
+     vector<Poly> pc; struct BB { double x0, y0, x1, y1; }; vector<BB> bb;
+     for (auto& p : A.parts) for (auto& q : (rel ? B.parts : B.neg)) {
+         pc.push_back(minkowski(p, q));
+@@ -616,6 +618,7 @@ struct Layout {
+ 
+     int nCont = NC, nFoc = NF;
+     bool moveItem(int i) {
++        MOC_TRONG(ORDER); // measure
+         float cur = eval(i, x[i], y[i], r[i], 1e30f);
+         if (cur <= 0) return false;
+         const int K = KB; Cand best[16]; int nb = 0; const Shape& s = S[t[i]]; bool flip = (*items)[i].flip();
+@@ -634,6 +637,7 @@ struct Layout {
+             if (ef < cur) push({x[i], y[i], ef, 1 - r[i]});
+         }
+         auto bnd = [&] { return nb == K ? best[K - 1].e : 1e30f; };
++        MOC_VAO(ANYWHERE); // measure
+         double lx = dw[i] + EDGE, hx = max(lx, L - dw[i] - EDGE);
+         double ly = dh[i] + EDGE, hy = max(ly, W - dh[i] - EDGE);
+         double bw = L / NX_BIN, bh = W / NY_BIN;
+@@ -658,6 +662,8 @@ struct Layout {
+             int rr = flip ? int(rng.next() >> 20 & 1) : r[i];
+             clampPos(i, px, py); float e = eval(i, px, py, rr, bnd()); if (e < bnd()) push({px, py, e, rr});
+         }
++        MOC_LAM(const double moc_a = best[0].e;); // measure
++        MOC_VAO(NEAR); // measure
+         double sxBase = max(s.minDim, dw[i] * 0.7), syBase = max(s.minDim, dh[i] * 0.7);
+         for (int k = 0; k < nFoc; k++) {
+             double sc = (k & 1) ? 0.12 : 0.50;
+@@ -671,10 +677,16 @@ struct Layout {
+         }
+         float stx = (float)max(s.minDim * 0.25, dw[i] * 0.20);
+         float sty = (float)max(s.minDim * 0.25, dh[i] * 0.20);
++        MOC_LAM(const double moc_b = best[0].e;); // measure
++        MOC_VAO(COARSE); // measure
+         for (int k = 0; k < nb; k++) descend(i, best[k], stx, sty, (float)s.minDim * 0.02f, k < 2 ? 1 : 0);
+         Cand b = best[0];
+         for (int k = 1; k < nb; k++) if (best[k].e < b.e) b = best[k];
++        MOC_LAM(const double moc_c = b.e;); // measure
++        MOC_VAO(FINE); // measure
+         descend(i, b, (float)s.minDim * 0.015f, (float)s.minDim * 0.015f, (float)MNS, 3);
++        MOC_DOI(cur, cur - (moc_a - moc_b), moc_b, moc_c, b.e); // measure
++        MOC_VAO(PLACE); // measure
+         if (!(b.e < cur)) return false;
+         x[i] = b.x; y[i] = b.y; r[i] = (uint8_t)b.r; clampPos(i, x[i], y[i]); sync(i); refreshRow(i);
+         return true;
+@@ -694,6 +706,7 @@ struct Layout {
+ 
+     vector<pair<int, int>> prs;
+     bool relax(int sweeps, float maxD, bool useMass = true) {
++        MOC_TRONG(PUSH); // measure
+         vector<double> x0(x), y0(y);
+         int massCutoff = (sweeps * 6) / 10;
+         for (int s = 0; s < sweeps; s++) {
+@@ -731,6 +744,7 @@ struct Layout {
+     }
+ 
+     bool softRelax(int sweeps) {
++        MOC_TRONG(PUSH); // measure
+         vector<double> x0(x), y0(y);
+         double t0 = total();
+         prs.clear();
+@@ -763,6 +777,8 @@ struct Layout {
+     }
+ 
+     bool verify() const {
++        MOC_TRONG(REAL_EDGES); // measure
++        MOC_DEM(REAL_CHECKS, 1); // measure
+         for (int i = 0; i < n; i++) if (!inside(i)) { REJ++; return false; }
+         auto sep = [](const Poly& p, const Poly& q, P o) {
+             double best = -1e18;
+@@ -801,6 +817,7 @@ struct Layout {
+ 
+     // Bidirectional deterministic polish: slides pieces left, and optionally slides right + shifts to 0 to eliminate left raggedness!
+     void leftPolish(int passes = 2) {
++        MOC_TRONG(SLIDE); // measure
+         if (actMov.empty()) return;
+         vector<int> ord(actMov);
+         for (int pass = 0; pass < passes && !stop(); pass++) {
+@@ -843,6 +860,7 @@ struct Layout {
+ 
+     // Right-slide polish + shift back to x=0: eliminates left-end raggedness (only when no fixed pieces)
+     void rightPolish() {
++        MOC_TRONG(SLIDE); // measure
+         if (actMov.empty() || hasFixed) return;
+         vector<int> ord(actMov);
+         sort(ord.begin(), ord.end(), [&](int a, int b) { return (x[a] + dw[a]) > (x[b] + dw[b]); });
+@@ -882,6 +900,7 @@ struct Layout {
+     }
+ 
+     bool gravityCompact(Sol& bestSol, double minL, int maxTries = 8) {
++        MOC_TRONG(GRAVITY); // measure
+         bool improved = false;
+         double deltaFrac = 0.0020;
+         for (int tries = 0; tries < maxTries && !stop() && deltaFrac >= 0.00005; tries++) {
+@@ -1024,6 +1043,7 @@ struct Layout {
+     }
+ 
+     void initConstructive(int strategy, double targetL) {
++        MOC_TRONG(SETUP); // measure
+         L = min(LMAX, targetL);
+         vector<int> ord(actMov);
+         vector<double> key(n, 0.0);
+@@ -1143,12 +1163,15 @@ struct Layout {
+     }
+ 
+     bool separate(int maxStrikes, int maxNoImp, Sol& mn) {
++        MOC_TRONG(MEASURE_ALL); // measure
+         resetW(); refreshAll(); double cur = total(); save(mn); mn.loss = cur;
+         if (cur == 0) return true;
+         vector<int> ord(n); int strikes = 0; int passCnt = 0;
+         while (strikes < maxStrikes) {
+             int noimp = 0; double start = mn.loss;
+             while (noimp < maxNoImp) {
++                MOC_VAO(ROUND); // measure
++                MOC_DEM(ROUNDS, 1); // measure
+                 if ((passCnt++ & 3) == 0) computeDensity();
+                 ord.clear(); for (int i : actMov) if (rowLoss(i) > 0) ord.push_back(i);
+                 for (size_t k = ord.size(); k > 1; k--) swap(ord[k - 1], ord[rng.i((int)k)]);
+@@ -1164,10 +1187,12 @@ struct Layout {
+                 }
+                 if (cur < mn.loss) { if (cur < 0.98 * mn.loss) noimp = 0; else noimp++; save(mn); mn.loss = cur; }
+                 else noimp++;
++                MOC_VAO(REWEIGH); // measure
+                 updateWeights();
+                 if (stop()) return false;
+             }
+             if (mn.loss < 0.98 * start) strikes = 0; else strikes++;
++            MOC_VAO(RESTORE); // measure
+             Sol k = mn; load(k); updateWeights();
+         }
+         return false;
+@@ -1205,6 +1230,7 @@ struct Layout {
+     }
+ 
+     void disruptSmart() {
++        MOC_TRONG(DISRUPT); // measure
+         int nm = (int)actMov.size(); if (nm < 2) return;
+         int roll = rng.i(100);
+         if (roll < 35) {
+@@ -1356,6 +1382,7 @@ static void exploreSkeleton(Marker& M, int g, int tid, uint64_t seed, double dea
+     double sArea = useDeep ? M.skelAreaDeep : M.skelArea;
+     auto publish = [&](const Sol& s) { M.offer(s); lock_guard<mutex> k(M.mu); if (s.L < M.grp[g].L) M.grp[g] = s; };
+     Layout l(M.items, seed); l.deadline = deadline;
++    MOC_LAM(struct MocGia { Layout& l; ~MocGia() { MOC_GIA_N(l.evals); } } moc_gia{l};); // measure
+     for (int i : l.mov) if (M.items[i].flip()) l.r[i] = uint8_t(l.rng.next() >> 20 & 1);
+     double skelDeadline = now() + (deadline - now()) * 0.56;
+     l.deadline = skelDeadline;
+@@ -1414,8 +1441,10 @@ static void exploreSkeleton(Marker& M, int g, int tid, uint64_t seed, double dea
+                             l.L = l.extent();
+                             if (l.verify() && l.L < bestFullL) {
+                                 l.save(out); bestFullL = out.L; SKELOK++;
++                                MOC_ROUTE("skeleton", "co bai"); // measure
+                                 l.gravityCompact(out, M.minL, 3);
+                                 publish(out);
++                                MOC_SO_DO(M.id, out.L - EDGE); // measure
+                             }
+                         }
+                         l.deadline = prevDL;
+@@ -1454,6 +1483,7 @@ static void exploreSkeleton(Marker& M, int g, int tid, uint64_t seed, double dea
+         }
+     }
+     if (out.L >= 1e17) return;
++    MOC_SO_DO(M.id, out.L - EDGE); // measure
+     l.activateAll();
+     l.load(out);
+     step = 0.002;
+@@ -1463,14 +1493,20 @@ static void exploreSkeleton(Marker& M, int g, int tid, uint64_t seed, double dea
+         l.shrinkSmart(nl); pool.clear();
+         int pf = 0;
+         while (!l.stop()) {
++            MOC_THU(moc_t, "nest", "khung", l.L); // measure
+             if (l.separate(STR, NOIMP, inf) && l.verify()) {
++                MOC_THO(moc_t, "duoc", "true"); // measure
++                MOC_XONG(moc_t); // measure
+                 l.leftPolish(1); l.L = l.extent();
+                 if (l.verify() && l.L < out.L) {
+                     l.save(out); l.gravityCompact(out, M.minL, 3); publish(out);
++                    MOC_SO_DO(M.id, out.L - EDGE); // measure
+                 }
+                 step = min(0.006, step * 1.15);
+                 break;
+             }
++            MOC_SO(moc_t, "con_chong", inf.loss); // measure
++            MOC_XONG(moc_t); // measure
+             if (l.stop()) break;
+             pf++;
+             if (step > 0.0008 && pf >= 2) {
+@@ -1489,15 +1525,18 @@ static void exploreSkeleton(Marker& M, int g, int tid, uint64_t seed, double dea
+ }
+ 
+ static void explore(Marker& M, int g, int tid, uint64_t seed, double deadline, Sol& out) {
++    MOC_TRONG_LOI("nest", PLAN); // measure
+     bool resume;
+     { lock_guard<mutex> k(M.mu); resume = M.grp[g].L < 1e17; if (resume) out = M.grp[g]; }
+     // Fresh islands g=2,3 use Geometry-Safe Hierarchical Skeleton-First when compact fillers exist
+     if (!resume && !M.firstOnly && !M.fillers.empty() && (g == 2 || g == 3) && M.minL <= LMAX) {
++        MOC_ROUTE("skeleton", "dao " + to_string(g) + ", luong " + to_string(tid)); // measure
+         exploreSkeleton(M, g, tid, seed, deadline, out);
+         return;
+     }
+     auto publish = [&](const Sol& s) { M.offer(s); lock_guard<mutex> k(M.mu); if (s.L < M.grp[g].L) M.grp[g] = s; };
+     Layout l(M.items, seed); l.deadline = deadline; if (M.firstOnly) l.halt = &M.found;
++    MOC_LAM(struct MocGia { Layout& l; ~MocGia() { MOC_GIA_N(l.evals); } } moc_gia{l};); // measure
+     for (int i : l.mov) if (M.items[i].flip()) l.r[i] = uint8_t(l.rng.next() >> 20 & 1);
+     double dens = 0.82; Sol inf;
+     if (resume) l.load(out);
+@@ -1541,6 +1580,7 @@ static void explore(Marker& M, int g, int tid, uint64_t seed, double deadline, S
+             else { l.load(validInit); l.L = l.extent(); if (l.verify()) { l.save(out); publish(out); } else return; }
+         }
+     }
++    MOC_SO_DO(M.id, out.L - EDGE); // measure
+     double step = resume ? STEP : 0.01;
+     vector<Sol> pool;
+     while (!l.stop()) {
+@@ -1549,17 +1589,23 @@ static void explore(Marker& M, int g, int tid, uint64_t seed, double deadline, S
+         l.shrinkSmart(nl); pool.clear();
+         int poolFails = 0;
+         while (!l.stop()) {
++            MOC_THU(moc_t, "nest", "explore", l.L); // measure
+             if (l.separate(STR, step > 0.004 ? 55 : NOIMP, inf) && l.verify()) {
++                MOC_THO(moc_t, "duoc", "true"); // measure
++                MOC_XONG(moc_t); // measure
+                 l.leftPolish(1);
+                 l.L = l.extent();
+                 if (l.verify() && l.L < out.L) {
+                     l.save(out);
+                     if (!M.firstOnly && step <= 0.003) l.gravityCompact(out, M.minL, 3);
+                     publish(out);
++                    MOC_SO_DO(M.id, out.L - EDGE); // measure
+                 }
+                 step = min(0.01, step * 1.15);
+                 break;
+             }
++            MOC_SO(moc_t, "con_chong", inf.loss); // measure
++            MOC_XONG(moc_t); // measure
+             if (l.stop()) break;
+             poolFails++;
+             if (step > STEP * 1.8) {
+@@ -1590,16 +1636,20 @@ static void explore(Marker& M, int g, int tid, uint64_t seed, double deadline, S
+ }
+ 
+ static void compress(Marker& M, int tid, uint64_t seed, double t0, double deadline, Sol s, bool share) {
++    MOC_TRONG_LOI("nen", PLAN); // measure
+     Layout l(M.items, seed); l.deadline = deadline; Sol inf; int fails = 0;
++    MOC_LAM(struct MocGia { Layout& l; ~MocGia() { MOC_GIA_N(l.evals); } } moc_gia{l};); // measure
+     l.load(s);
+     // Initial gravity + bidirectional polish pass (proven high hit rate!)
+     if (tid % 4 == 0) {
+         if (l.gravityCompact(s, M.minL, 12)) M.offer(s);
++        MOC_SO_DO(M.id, s.L - EDGE); // measure
+     }
+     // 2 high-yield roles (reclaims 100% of previously wasted threads!):
+     //  role 0 (70%): Precision Adaptive Compress + Mass-Weighted XPBD + Bidirectional Polish + Gravity
+     //  role 1 (30%): Pool-Backed Guided Macro-Ratchet (chains disruptions across a persistent pool at nl!)
+     bool macroPoolWorker = (tid % 10 >= 7);
++    MOC_ROUTE("compress_role", macroPoolWorker ? "pha manh" : "thuong"); // measure
+ 
+     if (macroPoolWorker) {
+         double step = 0.0022;
+@@ -1612,7 +1662,10 @@ static void compress(Marker& M, int tid, uint64_t seed, double t0, double deadli
+             pool.clear();
+             bool hit = false;
+             for (int tries = 0; tries < 8 && !l.stop(); tries++) {
++                MOC_THU(moc_t, "nen", "pha manh", l.L); // measure
+                 if (l.separate(3, 75, inf) && l.verify()) {
++                    MOC_THO(moc_t, "duoc", "true"); // measure
++                    MOC_XONG(moc_t); // measure
+                     if (l.rng.i(3) == 0) l.rightPolish();
+                     l.leftPolish(1);
+                     l.L = l.extent();
+@@ -1620,10 +1673,13 @@ static void compress(Marker& M, int tid, uint64_t seed, double t0, double deadli
+                         l.save(s);
+                         l.gravityCompact(s, M.minL, 4);
+                         M.offer(s);
++                        MOC_SO_DO(M.id, s.L - EDGE); // measure
+                         hit = true;
+                         break;
+                     }
+                 }
++                MOC_SO(moc_t, "con_chong", inf.loss); // measure
++                MOC_XONG(moc_t); // measure
+                 if (l.stop()) break;
+                 if (share) { lock_guard<mutex> g(M.mu); if (M.best.L < s.L * (1.0 - 0.0003)) { s = M.best; break; } }
+                 pool.push_back(inf);
+@@ -1651,11 +1707,18 @@ static void compress(Marker& M, int tid, uint64_t seed, double t0, double deadli
+         l.load(s);
+         l.shrinkSmart(nl); l.refreshAll();
+         float mx = 0; for (float d : l.D) mx = max(mx, d);
++        MOC_THU(moc_t, "nen", "push", l.L); // measure
+         bool ok = l.relax(450, max(mx, 1.5f), true) && l.verify();
++        MOC_THO(moc_t, "duoc", ok ? "true" : "false"); // measure
++        MOC_XONG(moc_t); // measure
+         if (!ok) {
+             l.load(s); l.shrinkSmart(nl);
+             if (fails > 3 && l.rng.i(2) == 0) l.disruptSmart();
++            MOC_THU(moc_g, "nen", "gls", l.L); // measure
+             ok = l.separate(3, 70, inf) && l.verify();
++            MOC_THO(moc_g, "duoc", ok ? "true" : "false"); // measure
++            MOC_SO(moc_g, "con_chong", inf.loss); // measure
++            MOC_XONG(moc_g); // measure
+         }
+         if (ok) {
+             if (l.rng.i(3) == 0) l.rightPolish();
+@@ -1665,6 +1728,7 @@ static void compress(Marker& M, int tid, uint64_t seed, double t0, double deadli
+                 l.save(s);
+                 l.gravityCompact(s, M.minL, 4);
+                 M.offer(s);
++                MOC_SO_DO(M.id, s.L - EDGE); // measure
+             }
+             fails = 0;
+             step = min(0.0018, step * 1.25);
+@@ -1721,6 +1785,7 @@ int main() {
+     size_t vs = 0, ps = 0; for (auto& s : S) vs += s.v.size(), ps += s.parts.size();
+     fprintf(stderr, "nfp %.2fs, %zu fields, %.0f MB, avg verts %.1f parts %.1f\n", now(), jobs.size(), mem / 1e6, double(vs) / NT, double(ps) / NT);
+ 
++    MOC_X("tables", ",\"bang\":" + to_string(jobs.size()) + ",\"mb\":" + to_string(mem / 1000000)); // measure
+     printf("READY\n"); fflush(stdout);
+     map<int, Marker> ms;
+     struct Plan { vector<pair<int, int>> mk; double fabric = 0; }; vector<Plan> plans;
+@@ -1734,13 +1799,24 @@ int main() {
+         for (int c = 0; c < chunks && now() < tE && !hardStopped(); c++) {
+             double cE = min(HARD_DEADLINE, c == chunks - 1 ? tE : now() + (tE - now()) / (chunks - c));
+             vector<Sol> res(threads), before = M.grp;
++            MOC_DONG(moc_n, "nest"); // measure
++            MOC_LAM(int moc_bo = 0; for (auto& q : M.items) moc_bo = max(moc_bo, q.set + 1);); // measure
++            MOC_CHU(moc_n, "ai", "nest"); // measure
++            MOC_SO(moc_n, "id", M.id); // measure
++            MOC_SO(moc_n, "bo", moc_bo); // measure
++            MOC_SO(moc_n, "xin_s", cE - now()); // measure
++            MOC_CHU(moc_n, "kieu", M.best.L < 1e17 ? "tiep" : "moi"); // measure
++            MOC_SO(moc_n, "dai0", M.best.L < 1e17 ? M.best.L - EDGE : NAN); // measure
+             par(threads, [&](int i) { explore(M, i % M.G, i, seed * 1000003 + M.id * 1009 + i + int(now() * 1000) * 7ull, cE, res[i]); });
++            MOC_SO(moc_n, "dai1", M.best.L < 1e17 ? M.best.L - EDGE : NAN); // measure
++            MOC_XONG(moc_n); // measure
+             if (!final || c >= chunks - 1) continue;
+             // Elite-preserving + Converging-Island schedule:
+             // Early chunks explore widely across 5 islands; late chunks funnel 16 threads onto M.best + macro-disrupted M.best!
+             int bestG = 0;
+             for (int g = 1; g < M.G; g++) if (M.grp[g].L < M.grp[bestG].L) bestG = g;
+             bool late = (c >= chunks - 2) && (M.best.L < 1e17);
++            MOC_ROUTE("islands", to_string(M.G) + " dao, chang " + to_string(c + 1) + "/" + to_string(chunks)); // measure
+             for (int g = 0; g < M.G; g++) {
+                 if (g == bestG) { if (M.best.L < M.grp[g].L) M.grp[g] = M.best; continue; }
+                 if (late) {
+@@ -1755,7 +1831,17 @@ int main() {
+         }
+         if (final && !hardStopped()) {
+             double t1 = now(), tC = min(HARD_DEADLINE, t0 + sec);
++            MOC_DONG(moc_n, "nest"); // measure
++            MOC_LAM(int moc_bo = 0; for (auto& q : M.items) moc_bo = max(moc_bo, q.set + 1);); // measure
++            MOC_CHU(moc_n, "ai", "nen"); // measure
++            MOC_SO(moc_n, "id", M.id); // measure
++            MOC_SO(moc_n, "bo", moc_bo); // measure
++            MOC_SO(moc_n, "xin_s", tC - t1); // measure
++            MOC_CHU(moc_n, "kieu", "nen"); // measure
++            MOC_SO(moc_n, "dai0", M.best.L < 1e17 ? M.best.L - EDGE : NAN); // measure
+             if (tC > t1 && M.best.L < 1e17) par(threads, [&](int i) { compress(M, i, seed * 104729 + M.id * 37 + i, t1, tC, M.best, true); });
++            MOC_SO(moc_n, "dai1", M.best.L < 1e17 ? M.best.L - EDGE : NAN); // measure
++            MOC_XONG(moc_n); // measure
+         }
+         fprintf(stderr, "  marker %d n=%zu (fill=%zu/%zu) +%.1fs -> %.3f%%\n", M.id, M.items.size(), M.fillers.size(), M.fillersDeep.size(), now() - t0, M.area / W / M.best.L * 100);
+     };
+@@ -1783,6 +1869,8 @@ int main() {
+         for (auto& p : plans) { p.fabric = 0; for (auto [m, c] : p.mk) p.fabric += ms[m].best.L * c; }
+         sort(alive.begin(), alive.end(), [&](int a, int b) { return score(plans[a]) < score(plans[b]); });
+         for (int i : alive) fprintf(stderr, " plan %d: %.3f m\n", i, plans[i].fabric / 1000);
++        MOC_LAM(string moc_s; for (int i : alive) moc_s += (moc_s.empty() ? "[" : ",[") + to_string(i) + "," + moc::so(plans[i].fabric, "%.3f") + "]";); // measure
++        MOC_X("race", ",\"vong\":" + to_string(rIdx + 1) + ",\"ke_hoach\":[" + moc_s + "]"); // measure
+     };
+     auto race = [&](double total) {
+         int np = (int)plans.size(); double start = now(); alive.resize(np); iota(alive.begin(), alive.end(), 0);
+@@ -1796,6 +1884,7 @@ int main() {
+             if (k == 1) alive.resize(1);
+         }
+     };
++    MOC_X("bat_dau", ",\"luong\":" + to_string(threads)); // measure
+     for (string cmd; in >> cmd && cmd != "QUIT";) {
+         if (cmd == "MARK") {
+             int id, k; in >> id >> k; Marker& M = ms[id]; M.id = id; M.items.resize(k); double wide = 0, lock = 0;
+@@ -1837,7 +1926,17 @@ int main() {
+                     if (t0 >= end && pass == 0 && t0 >= HARD_DEADLINE - 0.1) break;
+                     M.grp.assign(1, Sol()); M.firstOnly = true; M.found = false;
+                     double dl = min(HARD_DEADLINE, t0 + max(0.04, end - t0) / double(open.size() - o)); vector<Sol> res(threads);
++                    MOC_DONG(moc_n, "nest"); // measure
++                    MOC_LAM(int moc_bo = 0; for (auto& q : M.items) moc_bo = max(moc_bo, q.set + 1);); // measure
++                    MOC_CHU(moc_n, "ai", "nest"); // measure
++                    MOC_SO(moc_n, "id", M.id); // measure
++                    MOC_SO(moc_n, "bo", moc_bo); // measure
++                    MOC_SO(moc_n, "xin_s", dl - t0); // measure
++                    MOC_CHU(moc_n, "kieu", "thu"); // measure
++                    MOC_SO(moc_n, "dai0", M.best.L < 1e17 ? M.best.L - EDGE : NAN); // measure
+                     par(threads, [&](int i) { explore(M, 0, i, seed * 7717 + M.id * 1013 + i + int(now() * 1000) * 7ull, dl, res[i]); });
++                    MOC_SO(moc_n, "dai1", M.best.L < 1e17 ? M.best.L - EDGE : NAN); // measure
++                    MOC_XONG(moc_n); // measure
+                     M.firstOnly = false; M.G = 0;
+                     used[open[o]] += now() - t0;
+                 }
+@@ -1863,5 +1962,7 @@ int main() {
+         }
+         fflush(stdout);
+     }
++    MOC_X("dem_san", ",\"evals\":" + to_string(EV.load()) + ",\"push_ok\":" + to_string(RELOK.load()) + ",\"gravity_ok\":" + to_string(GRAVOK.load()) + ",\"skeleton_ok\":" + to_string(SKELOK.load()) + ",\"khong_dat_hinh_that\":" + to_string(REJ.load())); // measure
++    MOC_XA(); // measure
+     return 0;
+ }
+diff --git a/cutting-plan-solver/solver/run.py b/cutting-plan-solver/solver/run.py
+--- a/cutting-plan-solver/solver/run.py
++++ b/cutting-plan-solver/solver/run.py
+@@ -12,6 +12,7 @@ import argparse, json, os, sys
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ sys.path.insert(0, HERE)
+ import api
++import moc_do  # measure
+ 
+ 
+ def angle(text):
+@@ -29,15 +30,21 @@ if __name__ == "__main__":
+     a.add_argument("--max-plies", type=int); a.add_argument("--max-sets", type=int); a.add_argument("--max-length", type=float)
+     a.add_argument("--ratio"); a.add_argument("--angle", action="append", type=angle, default=[])
+     v = a.parse_args()
++    moc_do.mark("read", "read")  # measure
+     data = json.load(open(v.dataset, encoding="utf-8"))
++    moc_do.mark("read_end", "plan")  # measure
+     kw = dict(mode=v.mode, max_sets=v.max_sets, max_length=v.max_length, angle_locks=v.angle, preset=v.preset, seconds=v.time, threads=v.threads, seed=v.seed)
+     if v.ratio:
+         r = None if v.ratio == "auto" else {k: int(n) for k, n in (x.split("=") for x in v.ratio.split(","))}
+         ans = api.solve_fixed_ratio(data, r, **kw)
+     else:
++        moc_do.mark("search", "plan")  # measure
+         ans = api.solve_order(data, max_plies=v.max_plies, started=STARTED, **kw)
++        moc_do.mark("search_end", "certify")  # measure
+     name = os.path.splitext(os.path.basename(v.dataset))[0]
++    moc_do.mark("write", "write")  # measure
+     api.export(ans, v.out, name, data)
++    moc_do.mark("exit", "idle")  # measure
+     for x in ans["alerts"]:
+         print("ALERT:", x)
+     if ans["status"] != "OK":
