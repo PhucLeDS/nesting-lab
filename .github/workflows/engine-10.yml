@@ -1,0 +1,222 @@
+# Đo 10 engine: mỗi engine một mã GOC (nguyên bản) và một mã DO (thêm mốc đo), mỗi lượt đúng một máy 4 vCPU.
+# Được gọi từ hpfn-bench.yml khi chọn một plan plan_engine10_…. Khung: bench/engine10. Luật đọc: bench/engine10/SO_SANH.md.
+name: engine-10
+on:
+  workflow_call:
+    inputs:
+      plan: { type: string, required: true }
+      codes: { type: string, required: true }
+    secrets:
+      HPFN_KEY: { required: true }
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PLAN: bench/${{ inputs.plan }}.json
+  CODES: ${{ inputs.codes }}
+
+jobs:
+  khung:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      dung: ${{ steps.chia.outputs.dung }}
+      job: ${{ steps.chia.outputs.job }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash bench/engine10/chuan_bi_may.sh
+      - id: chia
+        run: python3 bench/engine10/chay.py chia "$PLAN" "$CODES" >> "$GITHUB_OUTPUT"
+      - name: Thử bộ kiểm
+        run: /e10/lib/khung/bin/python bench/engine10/thu_ck/test_kiem_ck.py
+      - name: Thử ba thư viện mốc đo
+        run: bash bench/engine10/moc/thu_moc.sh
+      - name: Thử các luật của khung
+        run: /e10/lib/khung/bin/python bench/engine10/thu_khung/test_khung.py
+      - name: Thử bộ phân tích trên số liệu giả
+        run: /e10/lib/khung/bin/python bench/engine10/thu_phan_tich/test_phan_tich.py
+      - name: Tải 11 đề gốc của ban tổ chức
+        env:
+          DE_GOC: 988dae4f34e2b957d261f9e8d6a05b55343dd400
+        run: |
+          git clone --quiet https://github.com/miqua2308/dataset-FinalHackathon "$RUNNER_TEMP/btc"
+          git -C "$RUNNER_TEMP/btc" -c advice.detachedHead=false checkout --quiet "$DE_GOC"
+          mkdir de-goc
+          python3 -c 'import json, sys; print(*(f["id"] for f in json.load(open(sys.argv[1], encoding="utf-8"))["file"] if f["bang"] == "B"), sep="\n")' \
+            bench/plan_engine10_1000.json | while read -r i; do cp "$RUNNER_TEMP/btc/$i.json" de-goc/; done
+          [ "$(ls de-goc | wc -l)" = 11 ]
+          cd de-goc && sha256sum -c <<'BANG'
+          544add877394caf26a58460c6369c9cd50e2b075afb8c7cd7986ae63d985311e  228.json
+          36a5807b7ab4a71b3dc03960b2e8c33d329fce12b135687d15ca008c25b2b474  9968.json
+          BANG
+      - uses: actions/upload-artifact@v7
+        with:
+          name: de-goc
+          path: de-goc
+          overwrite: true
+          retention-days: 90
+      - name: Mở đề
+        env:
+          HPFN_KEY: ${{ secrets.HPFN_KEY }}
+        run: bash bench/crypt.sh open bench/data.enc "$RUNNER_TEMP/data"
+      - name: Đổi và kiểm đủ 1.000 file
+        run: |
+          python3 bench/engine10/kiem_dau_vao.py "$RUNNER_TEMP/data" "$RUNNER_TEMP/vao" bench/plan_engine10_1000.json
+          rm -rf "$RUNNER_TEMP/data" "$RUNNER_TEMP/vao"
+      - name: Thử khung bằng engine giả
+        run: sudo python3 bench/engine10/tu_kiem.py
+
+  dung:
+    name: dung (${{ matrix.doi }})
+    needs: khung
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        doi: ${{ fromJSON(needs.khung.outputs.dung) }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash bench/engine10/chuan_bi_may.sh
+      - uses: actions/download-artifact@v8
+        with:
+          name: de-goc
+          path: de-goc
+      - name: Dựng GOC và DO, bốn điều kiểm
+        env:
+          DOI: ${{ matrix.doi }}
+        run: bash "bench/engines/$DOI/dung.sh"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: engine-${{ matrix.doi }}
+          path: engine-${{ matrix.doi }}.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 90
+
+  chay:
+    name: chay ${{ matrix.o.so }} (${{ matrix.o.file }})
+    needs: [khung, dung]
+    # Lượt thử: engine nào dựng hỏng thì các engine khác vẫn chạy. Lượt lớn: phải đủ mọi engine đã chọn.
+    if: ${{ !cancelled() && needs.khung.result == 'success' && (needs.dung.result == 'success' || inputs.plan == 'plan_engine10_thu') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        o: ${{ fromJSON(needs.khung.outputs.job) }}
+    env:
+      SO: ${{ matrix.o.so }}
+      FILE: ${{ matrix.o.file }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash bench/engine10/chuan_bi_may.sh
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: engine-*
+          path: goi
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: de-goc
+          path: de-goc
+      - run: bash bench/engine10/mo_goi.sh goi && rm -rf goi
+      - name: Mở đề
+        env:
+          HPFN_KEY: ${{ secrets.HPFN_KEY }}
+        run: bash bench/crypt.sh open bench/data.enc "$RUNNER_TEMP/data"
+      - name: Đổi đề của job này, chỉ root đọc được
+        run: |
+          python3 bench/engine10/kiem_dau_vao.py "$RUNNER_TEMP/data" "$RUNNER_TEMP/vao" "$PLAN" "$FILE"
+          IFS=, read -ra f <<< "$FILE"
+          for i in "${f[@]}"; do [ -f "$RUNNER_TEMP/vao/$i.json" ] || cp "de-goc/$i.json" "$RUNNER_TEMP/vao/"; done
+          sudo cp "$RUNNER_TEMP"/vao/*.json /e10/de/
+          rm -rf "$RUNNER_TEMP/data" "$RUNNER_TEMP/vao"
+      - name: Chạy
+        run: sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 python3 -u bench/engine10/chay.py chay "$PLAN" "$CODES" "$FILE"
+      - name: Rút gọn log của từng lượt
+        if: ${{ !cancelled() }}
+        run: sudo /e10/lib/khung/bin/python bench/engine10/phan_tich.py gon /e10/run /e10/de
+      - name: Kiểm chéo với ba bộ kiểm khác
+        if: ${{ !cancelled() && inputs.plan == 'plan_engine10_thu' }}
+        run: |
+          sudo install -d -o engine10 /e10/cheo && sudo cp -r bench engines /e10/de /e10/run /e10/cheo/ && sudo chown -R engine10 /e10/cheo
+          sudo unshare --net -- setpriv --reuid=engine10 --regid=engine10 --clear-groups --no-new-privs env -i LANG=C.UTF-8 \
+            /e10/lib/khung/bin/python -B /e10/cheo/bench/engine10/kiem_cheo.py /e10/cheo/de /e10/cheo/run /e10/cheo/cheo.json
+          sudo cp /e10/cheo/cheo.json /e10/run/
+      # Hai gói: số liệu mà bao_cao cần (nhỏ), và log cùng bài xếp (lớn).
+      - name: Chia kết quả
+        if: ${{ !cancelled() }}
+        run: |
+          sudo chown -R "$(id -un)" /e10/run
+          printf '{"so": %d, "lan": %d, "file": "%s", "anh_may": "%s", "nhan": "%s"}\n' \
+            "$SO" "$GITHUB_RUN_ATTEMPT" "$FILE" "$ImageOS $ImageVersion" "$(uname -r)" > /e10/run/job.json
+          mkdir so-lieu
+          (cd /e10/run && find . \( -name luot.json -o -name gon.json -o -name job.json -o -name cheo.json \) -exec cp --parents -t "$GITHUB_WORKSPACE/so-lieu" {} +)
+      - name: Khóa kết quả
+        if: ${{ !cancelled() }}
+        env:
+          HPFN_KEY: ${{ secrets.HPFN_KEY }}
+        run: |
+          bash bench/crypt.sh pack so-lieu "runs-$SO.enc"
+          bash bench/crypt.sh pack /e10/run "logs-$SO.enc"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: runs-${{ matrix.o.so }}
+          path: runs-${{ matrix.o.so }}.enc
+          compression-level: 0
+          overwrite: true
+          retention-days: 90
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          name: logs-${{ matrix.o.so }}
+          path: logs-${{ matrix.o.so }}.enc
+          compression-level: 0
+          overwrite: true
+          retention-days: 90
+
+  bao_cao:
+    needs: [khung, dung, chay]
+    if: ${{ !cancelled() && needs.chay.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash bench/engine10/chuan_bi_may.sh
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: runs-*
+          path: enc
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: de-goc
+          path: de-goc
+      - name: Mở các gói số liệu và đề
+        env:
+          HPFN_KEY: ${{ secrets.HPFN_KEY }}
+        run: |
+          for f in enc/*.enc; do bash bench/crypt.sh open "$f" "$RUNNER_TEMP/runs/$(basename "$f" .enc)"; done
+          bash bench/crypt.sh open bench/data.enc "$RUNNER_TEMP/data"
+      - name: Phân tích theo SO_SANH.md
+        run: |
+          python3 bench/engine10/kiem_dau_vao.py "$RUNNER_TEMP/data" "$RUNNER_TEMP/de" bench/plan_engine10_1000.json
+          cp de-goc/*.json "$RUNNER_TEMP/de/"
+          /e10/lib/khung/bin/python bench/engine10/phan_tich.py bao_cao "$PLAN" "$CODES" "$RUNNER_TEMP/runs" "$RUNNER_TEMP/de" report "$RUNNER_TEMP/rieng"
+          cat report/BAO_CAO.md >> "$GITHUB_STEP_SUMMARY"
+      # Phần có số đo của đề hay của từng sơ đồ thì khóa lại, để cạnh báo cáo.
+      - name: Khóa phần chi tiết
+        env:
+          HPFN_KEY: ${{ secrets.HPFN_KEY }}
+        run: bash bench/crypt.sh pack "$RUNNER_TEMP/rieng" report/chi_tiet.enc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: report
+          path: report
+          overwrite: true
+          retention-days: 90

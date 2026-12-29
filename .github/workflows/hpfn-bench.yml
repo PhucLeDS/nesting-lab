@@ -8,6 +8,9 @@ on:
         description: Smoke test first, then the full study
         type: choice
         options:
+          - plan_engine10_thu
+          - plan_engine10_1000
+          - plan_engine10_muc
           - plan_engine_doi_4cpu
           - plan_loc7_4cpu
           - plan_loc6_4cpu
@@ -46,7 +49,13 @@ env:
   OLD_COMMIT: 98ebbbee9a79bca473bab92d141d0e3d1a2d75ad
 
 jobs:
+  engine10:
+    if: ${{ startsWith(inputs.plan, 'plan_engine10') }}
+    uses: ./.github/workflows/engine-10.yml
+    with: { plan: "${{ inputs.plan }}", codes: "${{ inputs.codes }}" }
+    secrets: { HPFN_KEY: "${{ secrets.HPFN_KEY }}" }
   prepare:
+    if: ${{ !startsWith(inputs.plan, 'plan_engine10') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -156,7 +165,7 @@ jobs:
 
   report:
     needs: [prepare, bench]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !startsWith(inputs.plan, 'plan_engine10') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
