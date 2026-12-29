@@ -1,0 +1,39 @@
+{
+ "schema": 60,
+ "protocol": "engine10",
+ "ghi_chu": "Lượt thử: bắt hết lỗi của 10 engine trước khi chạy lớn",
+ "muc": [
+  110
+ ],
+ "ma": [
+  "E01_GOC",
+  "E02_GOC",
+  "E03_GOC",
+  "E04_GOC",
+  "E05_GOC",
+  "E06_GOC",
+  "E07_GOC",
+  "E08_GOC",
+  "E09_GOC",
+  "5NPC_GOC",
+  "E01_DO",
+  "E02_DO",
+  "E03_DO",
+  "E04_DO",
+  "E05_DO",
+  "E06_DO",
+  "E07_DO",
+  "E08_DO",
+  "E09_DO",
+  "5NPC_DO"
+ ],
+ "file_moi_job": 1,
+ "file": [
+  {"id": "000107", "bang": "A", "nhom": "new"},
+  {"id": "000376", "bang": "A", "nhom": "new"},
+  {"id": "000936", "bang": "A", "nhom": "new"},
+  {"id": "000990", "bang": "A", "nhom": "new"},
+  {"id": "228", "bang": "B"},
+  {"id": "9968", "bang": "B"}
+ ]
+}
