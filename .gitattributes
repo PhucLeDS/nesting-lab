@@ -1,2 +1,5 @@
 engines/doi/** -text
 bench/engine_doi/** -text
+engines/** -text
+bench/engines/** -text
+bench/engine10/** -text

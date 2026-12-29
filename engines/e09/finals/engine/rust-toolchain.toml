@@ -1,0 +1,3 @@
+[toolchain]
+# stable (1.94.x on the dev machine); do NOT use nightly (09b F15). Pin to an exact version at packaging time.
+channel = "stable"

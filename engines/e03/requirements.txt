@@ -1,0 +1,12 @@
+# -*- coding: utf-8 -*-
+fastapi>=0.121
+uvicorn[standard]>=0.30
+sqlalchemy>=2.0
+numpy>=1.26
+shapely>=2.0.6
+openpyxl>=3.1
+xlsxwriter>=3.2   # report/: file Excel có công thức (BSD-2-Clause)
+pillow>=10.0      # report/: hình sơ đồ nhúng vào báo cáo (MIT-CMU)
+python-multipart>=0.0.12  # nạp đơn bằng biểu mẫu của trình duyệt (Apache-2.0)
+psycopg[binary]>=3.2  # chỉ dùng khi DATABASE_URL hoặc MANAGE_DATABASE_URL trỏ tới PostgreSQL (LGPL-3.0)
+ziglang==0.17.1  # trình biên dịch C++ cho engine/build.py

@@ -1,0 +1,18 @@
+# Định dạng của engine/src2. Chạy: clang-format -i *.hpp *.cpp linux/*.h (gói pip clang-format).
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 160
+AccessModifierOffset: -4
+AllowShortBlocksOnASingleLine: Never
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLambdasOnASingleLine: All
+AllowShortLoopsOnASingleLine: false
+AlwaysBreakTemplateDeclarations: true
+FixNamespaceComments: false
+IncludeBlocks: Preserve
+MaxEmptyLinesToKeep: 1
+ReflowComments: false
+SeparateDefinitionBlocks: Always
+SortIncludes: Never
+SortUsingDeclarations: Never
