@@ -1,6 +1,7 @@
 # Tests this repository's own solver: one job per input file (or files_per_job of the plan, as a matrix holds
 # at most 256 jobs), all codes of a file on one machine.
 name: hpfn-bench
+run-name: ${{ inputs.plan }}
 on:
   workflow_dispatch:
     inputs:
@@ -8,6 +9,10 @@ on:
         description: Smoke test first, then the full study
         type: choice
         options:
+          - plan_loc8a_4cpu
+          - plan_loc8b_4cpu
+          - plan_loc8c_4cpu
+          - plan_loc8d_4cpu
           - plan_loc7_4cpu
           - plan_loc6_4cpu
           - plan_loc5a_4cpu
@@ -24,7 +29,7 @@ on:
           - plan_final100_4cpu
           - plan_smoke_4cpu
           - plan_v5_4cpu
-        default: plan_full1000_smoke_4cpu
+        default: plan_loc8a_4cpu
       ref_commit:
         description: Tag or commit of the untouched HPFN source
         required: true
@@ -96,7 +101,7 @@ jobs:
   bench:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
@@ -146,7 +151,7 @@ jobs:
     needs: [prepare, bench]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       HPFN_KEY: ${{ secrets.HPFN_KEY }}
     steps:
