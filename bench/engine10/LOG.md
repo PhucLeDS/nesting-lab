@@ -98,7 +98,7 @@ Dòng `mau` (chỉ lõi Rust): cứ 1.021 lần tính giá thì bấm giờ mộ
 
 **Phần đem lại** của một lần cải tiến thuộc giai đoạn mà luồng điều phối đang ở lúc đó, không tính `trong`.
 
-**Danh mục phần phải chạy** (Bảng 0): `cac_phan` trong `doc_moc.py`. Một dòng gồm nhiều phần thì lấy phần ít nhất.
+**Danh mục phần phải chạy** (Bảng 0): `cac_phan` trong `doc_moc.py`. Một dòng gồm nhiều phần thì lấy phần ít nhất. Lõi cũ của `E06` có ba phần khác hẳn nhau nên tách thành ba dòng.
 
 ## 3. Riêng từng engine
 
@@ -117,6 +117,7 @@ Mốc ghi dạng `ten`(giai đoạn).
 - Ở `so_do`: `other` = phần của luồng con không thuộc việc nào được đo riêng.
 - Ở `nester`: `other` = dời mảnh, không tách được từng bước; `fine` = bắt dính; `round` = gom và xáo.
 - `route`: `ml` có mô hình; `nester` có AVX2 và FMA3; `crashed` một phần của engine văng lỗi.
+- Bảng 0, dòng "dựng theo hàng và theo khối, học kiểu hợp": đơn 4 cỡ có ít nhất 34 sơ đồ ngắn, mỗi sơ đồ thường được dưới 4 giây, nên engine không so hai kiểu dựng (`chung_ket/app/plan.py:306`, `PROBE`). Bằng 0 ở Bảng B là theo mã của engine.
 - `plan` từ `search`, `certify`.
 
 ### `E02`
@@ -215,6 +216,8 @@ Mốc ghi dạng `ten`(giai đoạn).
 - `nest`: `ai` là `period` hoặc `sparrow`. `core`: một lần gọi lõi. `lp`: ép tuyến tính. `big_first`: xếp mảnh lớn trước, `nho` số mảnh nhỏ để sau.
 - `try`: `period` có bốn kiểu, `0` mở đầu, `1` co nhanh, `2` co kỹ, `3` ép tinh; `sparrow` có `co`.
 - Lõi `nen` chỉ là phần ép tuyến tính.
+- `kieu` là `doi` cho mọi lần giác theo thế đôi, kể cả lần giác đầu và lần ép tiếp đầu của sơ đồ có số bộ chẵn. Có `dai0` là có bài cũ để ép tiếp. Bảng 0 đếm lượt giác đầu và ép tiếp theo cả hai điều này.
+- Lượt giác đầu có 17 việc cho 16 luồng, và engine đợi cả 17 việc xong mới giao việc tiếp (`planner/src/search.rs:754`). Trong lúc việc thứ 17 chạy một mình thì các luồng khác nghỉ, nên % máy ở đơn một cỡ có thể dưới 90.
 - `plan` từ `search`.
 
 ## 4. `gon.json`: một lượt sau khi rút gọn

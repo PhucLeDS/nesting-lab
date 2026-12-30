@@ -408,7 +408,9 @@ class BaoCao:
         dong = []
         for d in self.doi:
             p = self.phan(d)
-            dong += [[d, t, so(a, 1), so(b, 1), ("**BẰNG 0, chưa có lý do.** " if thieu else "") + ly] for t, a, b, ly, thieu in p]
+            # Chạy ở bảng này mà bằng 0 ở bảng kia, chưa ghi lý do: không phải thiếu logic, nhưng phải xem lại, có khi do đếm sai.
+            dong += [[d, t, so(a, 1), so(b, 1), ("**BẰNG 0, chưa có lý do.** " if thieu else f"Bằng 0 ở Bảng {'A' if a == 0 else 'B'}, xem `LOG.md` mục 3. " if not ly and 0 in (a, b) else "") + ly]
+                     for t, a, b, ly, thieu in p]
         return ve(["Engine", "Phần phải chạy", "% lượt, Bảng A", "% lượt, Bảng B", "Ghi chú"], dong, 5)
 
     # -- Bảng 1 và 2 --

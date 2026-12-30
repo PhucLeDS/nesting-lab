@@ -225,12 +225,20 @@ class DuongChay(unittest.TestCase):
 
 
 class DanhMuc(unittest.TestCase):
-    SO = {"E03": 10, "E08": 7, "E01": 8, "E09": 8, "5NPC": 8, "E05": 9, "E02": 8, "E07": 9, "E04": 8, "E06": 6}   # số phần phải chạy của mỗi engine
+    SO = {"E03": 10, "E08": 7, "E01": 8, "E09": 8, "5NPC": 8, "E05": 9, "E02": 8, "E07": 9, "E04": 8, "E06": 8}   # số phần phải chạy của mỗi engine
 
     def test_log_trong(self):
         for d in pt.DOI:
             p = doc_moc.cac_phan(d, log(), True)
             self.assertEqual((len(p), {n for _, n, _ in p}), (self.SO[d], {0}), d)
+
+    def test_5npc_luot_dau_va_ep_tiep(self):
+        # Số bộ chẵn thì lần giác đầu mang kiểu `doi`; có `dai0` mới là ép tiếp.
+        dau = [dict(k="nest", bo=b, kieu="moi" if b % 2 else "doi", dai0=None) for b in [*range(1, 17), 24]]
+        dem = lambda ds: [n for _, n, _ in doc_moc.cac_phan("5NPC", log(a=ds), False)][:3]
+        self.assertEqual(dem(dau), [1, 9, 0])
+        self.assertEqual(dem(dau[:-1]), [0, 8, 0])
+        self.assertEqual(dem(dau + [dict(k="nest", bo=8, kieu="doi", dai0=900.5), dict(k="nest", bo=8, kieu="tiep", dai0=900.5)]), [1, 10, 2])
 
     def test_moi_ten_deu_co_trong_moc(self):
         """Tên nào bộ phân tích đi tìm thì phải là tên mà bản vá mốc đo của engine đó có ghi."""

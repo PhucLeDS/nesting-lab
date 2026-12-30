@@ -315,9 +315,12 @@ def cac_phan(doi, log, nhieu_co):
                 ("lõi: khám phá, nén, đổi chỗ hai mảnh lớn", min(c("try", kieu="explore"), c("try", kieu="compress"), dem("marker", "swaps")), ""),
                 ("phối nhiều cỡ", nc(phoi), NHIEU_CO)]
     if doi == "5NPC":
-        bo = {bo_cua(o["bo"]) for o in log.loc("nest", kieu="moi")}
-        return [("lượt giác đầu: 1 tới 16 bộ và 24 bộ", int(set(range(1, 17)) | {24} <= bo) if not nhieu_co else c("nest", kieu="moi"), ""),
-                ("thế đôi quay 180°", c("nest", kieu="doi"), ""), ("ép tiếp sơ đồ cũ", c("nest", kieu="tiep"), ""),
+        # Sơ đồ có số bộ chẵn thì lần giác đầu và lần ép tiếp đầu đều đi theo thế đôi (planner/src/search.rs, reserve), nên mang kiểu `doi`.
+        # Có `dai0` là có bài cũ để ép tiếp.
+        moi = [o for o in log.loc("nest", kieu=("moi", "doi")) if not so_duoc(o.get("dai0"))]
+        tiep = [o for o in log.loc("nest", kieu=("tiep", "doi")) if so_duoc(o.get("dai0"))]
+        return [("lượt giác đầu: 1 tới 16 bộ và 24 bộ", int(set(range(1, 17)) | {24} <= {bo_cua(o["bo"]) for o in moi}) if not nhieu_co else len(moi), ""),
+                ("thế đôi quay 180°", c("nest", kieu="doi"), ""), ("ép tiếp sơ đồ cũ", len(tiep), ""),
                 ("lõi riêng period", c("nest", ai="period"), ""), ("Sparrow", c("nest", ai="sparrow"), ""), ("ép tuyến tính", c("lp"), ""),
                 ("mảnh lớn trước, mảnh nhỏ sau", c("big_first"), ""), ("phối nhiều cỡ", nc(phoi), NHIEU_CO)]
     if doi == "E05":
@@ -352,7 +355,8 @@ def cac_phan(doi, log, nhieu_co):
         return [("hai bộ giải cùng đua", min(c("plan", **{"from": "b911"}), c("plan", **{"from": "rustification"})), ""),
                 ("b911: luồng dựng, luồng nén, luồng vùng cấm", min(c("build"), c("nest", ai="b911"), c("nest", ai="nfp")), ""),
                 ("b911: tuyến tính trên viền gốc", c("lp", ai="b911"), ""), ("rustification: đủ 16 làn", int(khac("nest", "lan", ai="rust") == 16), ""),
-                ("lõi cũ: ép tuyến tính, trộn hai thế hỏng, đổi hai mảnh lớn", min(c("lp", ai="old"), c("fuse", ai="old"), viec("old", "disrupt")), ""),
+                ("lõi cũ: ép tuyến tính", c("lp", ai="old"), ""), ("lõi cũ: đổi hai mảnh lớn khi kẹt", viec("old", "disrupt"), ""),
+                ("lõi cũ: trộn hai thế hỏng", c("fuse", ai="old"), ""),
                 ("ghép kế hoạch, trọng tài", min(c("viec", ten="milp", ai="rust"), c("winner")), "")]
     raise KeyError(doi)
 
