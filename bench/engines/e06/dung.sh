@@ -37,7 +37,7 @@ san_sang() {  # thiếu một tệp, hay lõi cũ sai bản, thì engine lùi v�
   [ "$("$CAY/$CU/target/release/nest" --print-gap-mm)" = 0 ] || hong "lõi cũ không phải bản khe 0"
   for f in "${CT[@]}"; do co_avx2 "$CAY/$f"; done
   khong_avx512 "$CAY/$MOI/target/release/libpopulation.so"   # build.sh đặt -march=native cho riêng thư viện này
-  in_ma "${CT[@]}" $MOI/target/release/lib*.so
+  in_ma "${CT[@]}" "${TV[@]/#/$MOI/target/release/}"
 }
 chay_thu() {  # GOC|DO: 40 giây với đề gốc 228, đi đúng đường hai bộ giải; thiếu thì thử lại đúng một lần với 110 giây. Chạy sau khi đã cất cây, vì engine ghi vào cây
   local giay

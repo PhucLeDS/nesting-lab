@@ -26,6 +26,20 @@ def chu(p):
         return ""
 
 
+def ke_cua_e08(E, so_do):
+    """Có sơ đồ xếp kệ thay cho lõi giác không. Lúc đầu engine luôn xếp kệ mỗi cỡ một bộ để có ngay một kế hoạch, theo đúng thiết kế:
+    sơ đồ đó chỉ tính khi còn nằm trong bài cuối."""
+    bo = {}
+    try:
+        for p in json.loads(chu(E / "ra/ket_qua.json"))["placements"]:
+            bo.setdefault(p["marker_id"], set()).add((p["size"], p["set_id"]))
+    except (ValueError, KeyError, TypeError):
+        pass
+    cuoi = {f"{size}1" for b in bo.values() if len(b) == 1 for size, _ in b}
+    nguon = {k: str(s.get("source", "")) for k, s in so_do.items()}
+    return any(v.startswith("shelf") and (v != "shelf (first plan)" or k in cuoi) for k, v in nguon.items())
+
+
 def xem(doi, E, ten):
     ten = set(ten)
     thieu = [f"không thấy {t}" for t in sorted(PHAI.get(doi, set()) - ten)] + [f"thấy {t}" for t in sorted(CAM.get(doi, set()) & ten)]
@@ -56,7 +70,7 @@ def xem(doi, E, ten):
         if loi_giac.get("native") is not True or not str(loi_giac.get("module", "")).startswith("/e10/cay/engine/native/"):
             thieu.append("không chạy bằng lõi trong engine/native")
         if loi_giac:
-            kq["du_phong"] = bool(loi_giac.get("fallback_used")) or any(str(s.get("source", "")).startswith("shelf") for s in loi_giac.get("layouts", {}).values())
+            kq["du_phong"] = bool(loi_giac.get("fallback_used")) or ke_cua_e08(E, loi_giac.get("layouts", {}))
     if doi == "e06":
         try:
             bc = json.loads(chu(E / "ra/BC.json"))

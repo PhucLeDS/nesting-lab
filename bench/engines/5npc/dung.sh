@@ -16,7 +16,8 @@ python3 - "$REPO/de-goc/228.json" "$TAM/set_thu.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 co = next(iter(d["order"]))
-json.dump({"L": 100000.0, "W": d["W"], "pieces": [{k: v for k, v in p.items() if k != "size"} for p in d["pieces"] if p["size"] == co]}, open(sys.argv[2], "w"))
+# L chỉ để qua cổng của lõi riêng, vốn không nhận khổ dài quá 20.000 mm; bài thử tự đặt chiều dài sơ đồ.
+json.dump({"L": 20000.0, "W": d["W"], "pieces": [{k: v for k, v in p.items() if k != "size"} for p in d["pieces"] if p["size"] == co]}, open(sys.argv[2], "w"))
 PY
 bits() {  # cờ thêm
   cp "$RIENG/measure_check.rs" "$CAY/src/period/measure_check.rs"

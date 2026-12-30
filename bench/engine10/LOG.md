@@ -247,7 +247,7 @@ Mốc ghi dạng `ten`(giai đoạn).
 | `cpu_s`, `phan_tram_may`, `cpu_giay` | Giây CPU của cả cgroup; phần của 4 vCPU; các lần đọc [giây, giây CPU] |
 | `ram_gb`, `het_ram`, `tien_trinh`, `ten_tien_trinh`, `sot`, `steal` | RAM nhiều nhất; số tiến trình bị hệ thống tắt vì hết RAM, lớn hơn 0 thì phải dừng lại tìm lý do; số tiến trình và luồng nhiều nhất; tên các chương trình đã chạy; tiến trình còn sót; % máy ảo bị lấy mất |
 | `vai_mm`, `hieu_suat`, `so_do`, `loi`, `so_loi` | Kết quả của bộ kiểm `kiem_ck.py` |
-| `duong` | Đường chạy nhìn từ ngoài, chỉ là nhãn. `dat`, `thieu`: chỗ khác với đường chính. `du_phong`: có dùng đường dự phòng, chỉ có ở `E04`, `E06`, `E07`, `E08`; ở `E08` tính cả sơ đồ xếp kệ không nằm trong bài cuối. `thieu_bo_giai`: `E06` thiếu một bộ giải |
+| `duong` | Đường chạy nhìn từ ngoài, chỉ là nhãn. `dat`, `thieu`: chỗ khác với đường chính. `du_phong`: có dùng đường dự phòng, chỉ có ở `E04`, `E06`, `E07`, `E08`; ở `E08` không tính sơ đồ xếp kệ mỗi cỡ một bộ mà engine luôn dựng lúc đầu, trừ khi nó còn nằm trong bài cuối. `thieu_bo_giai`: `E06` thiếu một bộ giải |
 | `ma_sau`, `giay_sau`, `bam_cay` | Mã thoát và số giây của `sau.sh`, chạy ngoài giờ đo, để trống nếu engine không có; mã băm của gói engine đã chạy. Hai job cùng mã mà khác mã băm thì báo cáo nêu tên |
 
 ## 6. Chỗ khung tự chọn

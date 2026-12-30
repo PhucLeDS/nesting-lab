@@ -161,7 +161,7 @@ class NhanDuPhong(unittest.TestCase):
     def xem(self, doi, ten=(), **tep):
         with tempfile.TemporaryDirectory() as t:
             for p, s in tep.items():
-                ghi(Path(t) / {"err": "nk/err.txt", "bc": "ra/BC.json"}[p], s if isinstance(s, str) else json.dumps(s))
+                ghi(Path(t) / {"err": "nk/err.txt", "bc": "ra/BC.json", "bai": "ra/ket_qua.json"}[p], s if isinstance(s, str) else json.dumps(s))
             return duong.xem(doi, Path(t), ten)
 
     def test_e04(self):
@@ -172,6 +172,9 @@ class NhanDuPhong(unittest.TestCase):
         loi = dict(native=True, module="/e10/cay/engine/native/a.so", fallback_used=False, layouts={"M:1": dict(source="engine")})
         self.assertEqual([self.xem("e08", bc=dict(engine=loi | x)).get("du_phong") for x in ({}, dict(fallback_used=True), dict(layouts={"M:1": dict(source="engine"), "M:2": dict(source="shelf (x)")}))],
                          [False, True, True])
+        dau = dict(engine=loi | dict(layouts={"M1": dict(source="shelf (first plan)"), "M3": dict(source="engine")}))   # kệ lúc đầu, có ở mọi lượt
+        bai = lambda n: dict(placements=[dict(marker_id=1, set_id=k, size="M") for k in range(n) for _ in range(2)])
+        self.assertEqual([self.xem("e08", bc=dau, bai=bai(n))["du_phong"] for n in (3, 1)], [False, True])
         self.assertNotIn("du_phong", self.xem("e08"))                                  # không có báo cáo thì không biết
 
     def test_e06_e07(self):
