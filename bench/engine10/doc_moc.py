@@ -316,10 +316,10 @@ def cac_phan(doi, log, nhieu_co):
                 ("phối nhiều cỡ", nc(phoi), NHIEU_CO)]
     if doi == "5NPC":
         # Sơ đồ có số bộ chẵn thì lần giác đầu và lần ép tiếp đầu đều đi theo thế đôi (planner/src/search.rs, reserve), nên mang kiểu `doi`.
-        # Có `dai0` là có bài cũ để ép tiếp.
+        # Có `dai0` là có bài cũ để ép tiếp. Sơ đồ 1 bộ đã ngắn hết mức từ đầu thì engine không giác nữa, nên không đòi (search.rs, check_floor).
         moi = [o for o in log.loc("nest", kieu=("moi", "doi")) if not so_duoc(o.get("dai0"))]
         tiep = [o for o in log.loc("nest", kieu=("tiep", "doi")) if so_duoc(o.get("dai0"))]
-        return [("lượt giác đầu: 1 tới 16 bộ và 24 bộ", int(set(range(1, 17)) | {24} <= {bo_cua(o["bo"]) for o in moi}) if not nhieu_co else len(moi), ""),
+        return [("lượt giác đầu: 2 tới 16 bộ và 24 bộ", int(set(range(2, 17)) | {24} <= {bo_cua(o["bo"]) for o in moi}) if not nhieu_co else len(moi), ""),
                 ("thế đôi quay 180°", c("nest", kieu="doi"), ""), ("ép tiếp sơ đồ cũ", len(tiep), ""),
                 ("lõi riêng period", c("nest", ai="period"), ""), ("Sparrow", c("nest", ai="sparrow"), ""), ("ép tuyến tính", c("lp"), ""),
                 ("mảnh lớn trước, mảnh nhỏ sau", c("big_first"), ""), ("phối nhiều cỡ", nc(phoi), NHIEU_CO)]
@@ -356,7 +356,7 @@ def cac_phan(doi, log, nhieu_co):
                 ("b911: luồng dựng, luồng nén, luồng vùng cấm", min(c("build"), c("nest", ai="b911"), c("nest", ai="nfp")), ""),
                 ("b911: tuyến tính trên viền gốc", c("lp", ai="b911"), ""), ("rustification: đủ 16 làn", int(khac("nest", "lan", ai="rust") == 16), ""),
                 ("lõi cũ: ép tuyến tính", c("lp", ai="old"), ""), ("lõi cũ: đổi hai mảnh lớn khi kẹt", viec("old", "disrupt"), ""),
-                ("lõi cũ: trộn hai thế hỏng", c("fuse", ai="old"), ""),
+                ("lõi cũ: trộn hai thế hỏng", c("fuse", ai="old"), "chỉ khi kẹt hai lần ở cùng một chiều dài"),
                 ("ghép kế hoạch, trọng tài", min(c("viec", ten="milp", ai="rust"), c("winner")), "")]
     raise KeyError(doi)
 

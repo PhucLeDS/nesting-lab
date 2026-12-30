@@ -174,6 +174,7 @@ Mốc ghi dạng `ten`(giai đoạn).
 - `run`; ở lõi cũ có `manh_mot_bo`, và `tran` số bộ nhiều nhất tính theo diện tích. `tables`: số bảng (`bang`), mili giây (`ms`). `start`. `best` (`cach` cách có được). `fuse` (`co` trộn được, `hon` bản trộn ít chồng hơn cả hai thế cũ).
 - `stage`: một chặng của `strip`. Lúc xong từng bước: `luc_explore`, `luc_compress`, `luc_lp`, `luc_xong`. `buoc_co` mỗi lần rút bao nhiêu; `dai_truoc_lp`; `dai_tho` dài theo lõi trước khi làm chặt.
 - `try`: `explore`, `compress` ở `strip` và `nfp`; `rows`, `strip` ở `old`.
+- Bảng 0, dòng "trộn hai thế hỏng": chỉ chạy khi lõi kẹt hai lần ở cùng một chiều dài trong một lần chạy (`old/solver/src/engine.rs:3185`). Ở 4 vCPU mỗi lần chạy hiếm khi kẹt, nên có thể bằng 0.
 - `plan` từ `b911`, `rustification` (đã qua kiểm), `rust` (đang chạy). `route`: `solvers`.
 
 ### `E07`
@@ -217,7 +218,9 @@ Mốc ghi dạng `ten`(giai đoạn).
 - `try`: `period` có bốn kiểu, `0` mở đầu, `1` co nhanh, `2` co kỹ, `3` ép tinh; `sparrow` có `co`.
 - Lõi `nen` chỉ là phần ép tuyến tính.
 - `kieu` là `doi` cho mọi lần giác theo thế đôi, kể cả lần giác đầu và lần ép tiếp đầu của sơ đồ có số bộ chẵn. Có `dai0` là có bài cũ để ép tiếp. Bảng 0 đếm lượt giác đầu và ép tiếp theo cả hai điều này.
-- Lượt giác đầu có 17 việc cho 16 luồng, và engine đợi cả 17 việc xong mới giao việc tiếp (`planner/src/search.rs:754`). Trong lúc việc thứ 17 chạy một mình thì các luồng khác nghỉ, nên % máy ở đơn một cỡ có thể dưới 90.
+- Engine đợi mọi việc của lượt giác đầu xong rồi mới giao việc tiếp (`planner/src/search.rs:754`). Việc cuối xong muộn thì các luồng khác nghỉ, nên % máy ở đơn một cỡ có thể dưới 90.
+- `nest` theo thế đôi có `dai1` trống: bước dựng thế đầu thử 64 lần đều chạm nhau nên việc đó hỏng (`vendor/sparrow/src/optimizer/lbf.rs:78`). Có cả ở `GOC`. Đây là cách chạy của engine, khung không sửa.
+- Sơ đồ 1 bộ mà bài xếp nhanh đã ngắn bằng mảnh dài nhất thì engine không giác nữa, nên Bảng 0 chỉ đòi từ 2 bộ.
 - `plan` từ `search`.
 
 ## 4. `gon.json`: một lượt sau khi rút gọn

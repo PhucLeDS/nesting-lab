@@ -237,6 +237,7 @@ class DanhMuc(unittest.TestCase):
         dau = [dict(k="nest", bo=b, kieu="moi" if b % 2 else "doi", dai0=None) for b in [*range(1, 17), 24]]
         dem = lambda ds: [n for _, n, _ in doc_moc.cac_phan("5NPC", log(a=ds), False)][:3]
         self.assertEqual(dem(dau), [1, 9, 0])
+        self.assertEqual(dem(dau[1:]), [1, 9, 0])                            # thiếu 1 bộ thì vẫn đủ
         self.assertEqual(dem(dau[:-1]), [0, 8, 0])
         self.assertEqual(dem(dau + [dict(k="nest", bo=8, kieu="doi", dai0=900.5), dict(k="nest", bo=8, kieu="tiep", dai0=900.5)]), [1, 10, 2])
 
