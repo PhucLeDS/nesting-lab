@@ -1,0 +1,24 @@
+# Starts the runs of the list in bench/tu_dong.py one after another: the next one only when no hpfn-bench run is left.
+# "Run workflow" starts the list, and goes on with it after a stop. "Disable workflow" pauses it.
+name: tu-dong
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7,27,47 * * * *"
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: tu-dong
+  cancel-in-progress: false
+jobs:
+  chon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 bench/tu_dong.py selftest
+      - run: python3 bench/tu_dong.py chay | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
