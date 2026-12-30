@@ -407,8 +407,8 @@ diff --git a/chung_ket/tools/solve.py b/chung_ket/tools/solve.py
              o.out.mkdir(parents=True, exist_ok=True)
 +            moc_do.mark("write", "write")  # measure
              (o.out / f"{problem.name}.json").write_text(json.dumps(result), encoding="utf-8")
-+            moc_do.mark("exit", "idle")  # measure
              (o.out / f"{problem.name}.html").write_text(report_html(problem, plan, settings, limits, seconds), encoding="utf-8")
++    moc_do.mark("exit", "idle")  # measure
      if o.verbose:
          print("    giới hạn:", {k: v["value"] for k, v in proposed(plans[0], limits).items()})
 diff --git a/ke_hoach/chay.py b/ke_hoach/chay.py
