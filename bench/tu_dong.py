@@ -16,7 +16,7 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 REPO = os.environ.get("GITHUB_REPOSITORY", "PhucLeDS/nesting-lab")
 BOT = "github-actions[bot]"
@@ -37,9 +37,10 @@ def decide(runs, presses, heads):
     k = len(ours)
     if not presses:
         return None, "Chuỗi chưa bắt đầu: chưa ai bấm tay workflow tu-dong."
-    for i, (run, (branch, _)) in enumerate(zip(ours, LIST), 1):
-        if run["head_branch"] != branch:
-            return None, f"DỪNG: lượt {i} nằm ở nhánh {run['head_branch']}, danh sách ghi {branch}. Có lượt nào đã bị xóa không?"
+    for i, (run, (branch, plan)) in enumerate(zip(ours, LIST), 1):
+        # Runs of dot8 have the plan as their title, those of engine-10 do not.
+        if run["head_branch"] != branch or run["title"] not in ("hpfn-bench", plan):
+            return None, f"DỪNG: lượt {i} là {run['title']} ở nhánh {run['head_branch']}, danh sách ghi {plan}. Có lượt nào đã bị xóa không?"
     busy = [r["id"] for r in runs if r["status"] != "completed"]
     if busy:
         return None, f"Đợi: còn lượt chưa xong {busy}. Đã bấm {k}/{len(LIST)}."
@@ -65,7 +66,7 @@ def api(path, *more):
 
 def listed(workflow, only=""):
     """All runs of a workflow. An answer that is not complete stops the script, as the number of runs says which one is next."""
-    keys = "id,event,status,conclusion,head_branch,created_at,run_started_at,updated_at,actor:.actor.login"
+    keys = "id,event,status,conclusion,head_branch,created_at,run_started_at,updated_at,title:.display_title,actor:.actor.login"
     pages = api(f"actions/workflows/{workflow}/runs?per_page=100{only}", "--paginate", "--jq", "{n:.total_count,runs:[.workflow_runs[]|{%s}]}" % keys)
     runs = {r["id"]: r for p in pages for r in p["runs"]}
     if len(runs) != pages[0]["n"]:
@@ -75,9 +76,10 @@ def listed(workflow, only=""):
 
 def main(press):
     runs = listed("hpfn-bench.yml")
-    presses = [when(r["created_at"]) for r in listed("tu-dong.yml", "&event=workflow_dispatch")]
+    presses = [when(r["run_started_at"]) for r in listed("tu-dong.yml", "&event=workflow_dispatch")]
+    # The list may not have the press that this very run comes from. Its time is that of the press: the job may have waited for hours.
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-        presses.append(datetime.now(timezone.utc))
+        presses.append(when(api(f"actions/runs/{os.environ['GITHUB_RUN_ID']}", "--jq", "{t:.run_started_at}")[0]["t"]))
     k, why = decide(runs, presses, {b: api(f"git/ref/heads/{b}", "--jq", "{sha:.object.sha}")[0]["sha"] for b in HEADS})
     print(why, flush=True)
     if k is None or not press:
@@ -103,7 +105,8 @@ def selftest():
     def run(i, conclusion="success", minutes=900, actor=BOT, branch=None, status="completed"):
         t = start + timedelta(days=i)
         return {"id": i, "actor": actor, "event": "workflow_dispatch", "status": status, "conclusion": conclusion, "created_at": text(t),
-                "run_started_at": text(t), "updated_at": text(t + timedelta(minutes=minutes)), "head_branch": branch or LIST[i][0]}
+                "run_started_at": text(t), "updated_at": text(t + timedelta(minutes=minutes)), "head_branch": branch or LIST[i][0],
+                "title": LIST[i][1] if "loc8" in LIST[i][1] else "hpfn-bench"}
 
     def want(k, word, runs, presses=(start - timedelta(hours=1),), heads=heads):
         got = decide(runs, list(presses), heads)
@@ -136,6 +139,7 @@ def selftest():
     want(2, "3/20", [run(0, "cancelled"), run(1)])
     # A deleted run or a branch that moved.
     want(None, "bị xóa", done[:3] + done[4:12])
+    want(None, "bị xóa", done[:10] + done[11:13])
     want(None, "nhánh dot8 đang ở fffffff", done[:9], heads={**heads, "dot8": "f" * 40})
     want(8, "9/20", done[:8], heads={**heads, "dot8": "f" * 40})
     print("tu_dong: OK")
