@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Bấm lần lượt các lượt hpfn-bench trong LIST: lượt này xong mới bấm lượt sau. Workflow tu-dong gọi script này khoảng 20 phút một lần.
+"""Bấm lần lượt các lượt hpfn-bench trong LIST: lượt này xong mới bấm lượt sau.
 
     python bench/tu_dong.py xem         đọc GitHub rồi nói sẽ làm gì, không bấm
     python bench/tu_dong.py chay        như trên, và bấm lượt kế tiếp nếu đến lúc
+    python bench/tu_dong.py canh        làm như chay, 5 phút một lần, cho tới khi chuỗi dừng hoặc xong. Workflow tu-dong dùng lệnh này
+
+GitHub chỉ cho một job sống 6 giờ, nên sau 5 giờ canh tự gọi lại workflow tu-dong rồi thoát. Lịch cron của GitHub có khi nhiều giờ mới
+gọi một lần, nên nó chỉ để dự phòng khi job canh chết giữa chừng.
     python bench/tu_dong.py selftest
 
 Không lưu trạng thái ở đâu cả. Số lượt đã bấm = số lượt hpfn-bench do github-actions[bot] tạo, nên đừng xóa lượt nào khi chuỗi chưa
@@ -25,6 +29,7 @@ HEADS = {"engine-10": "7a07e0cc07815cfe120b0e0f7bb8e364d3c850fa", "dot8": "a99cd
 LOC8 = [("dot8", f"plan_loc8{x}_4cpu") for x in "abcd"]
 LIST = [("engine-10", "plan_engine10_1000")] * 4 + [("engine-10", "plan_engine10_muc")] * 5 + LOC8[1:] + LOC8 * 2
 SOON = 60
+WATCH = timedelta(hours=5)
 
 
 def when(text):
@@ -60,7 +65,7 @@ def decide(runs, presses, heads):
 
 
 def api(path, *more):
-    out = subprocess.run(["gh", "api", f"repos/{REPO}/{path}", *more], check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8").stdout
+    out = subprocess.run(["gh", "api", f"repos/{REPO}/{path}", *more], check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8", timeout=120).stdout
     return [json.loads(x) for x in out.splitlines()]
 
 
@@ -70,31 +75,61 @@ def listed(workflow, only=""):
     pages = api(f"actions/workflows/{workflow}/runs?per_page=100{only}", "--paginate", "--jq", "{n:.total_count,runs:[.workflow_runs[]|{%s}]}" % keys)
     runs = {r["id"]: r for p in pages for r in p["runs"]}
     if len(runs) != pages[0]["n"]:
-        sys.exit(f"{workflow}: GitHub báo {pages[0]['n']} lượt nhưng chỉ đưa {len(runs)}")
+        raise RuntimeError(f"{workflow}: GitHub báo {pages[0]['n']} lượt nhưng chỉ đưa {len(runs)}")
     return list(runs.values())
 
 
-def main(press):
+def step(press):
+    """One look at GitHub. Starts the next run if press is set and it is time. Returns what it did or would do."""
     runs = listed("hpfn-bench.yml")
-    presses = [when(r["run_started_at"]) for r in listed("tu-dong.yml", "&event=workflow_dispatch")]
-    # The list may not have the press that this very run comes from. Its time is that of the press: the job may have waited for hours.
+    presses = listed("tu-dong.yml", "&event=workflow_dispatch")
+    # The list may not have the press that this very run comes from.
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-        presses.append(when(api(f"actions/runs/{os.environ['GITHUB_RUN_ID']}", "--jq", "{t:.run_started_at}")[0]["t"]))
+        presses += api(f"actions/runs/{os.environ['GITHUB_RUN_ID']}", "--jq", "{run_started_at,actor:.actor.login}")
+    # The time of a press is not that of its job, which may have waited for hours. The bot also starts tu-dong, see `watch`.
+    presses = [when(r["run_started_at"]) for r in presses if r["actor"] != BOT]
     k, why = decide(runs, presses, {b: api(f"git/ref/heads/{b}", "--jq", "{sha:.object.sha}")[0]["sha"] for b in HEADS})
-    print(why, flush=True)
     if k is None or not press:
-        return
+        return why
     branch, plan = LIST[k]
     api("actions/workflows/hpfn-bench.yml/dispatches", "--silent", "-f", f"ref={branch}", "-f", f"inputs[plan]={plan}",
         "-f", "inputs[ref_commit]=hpfn-orig", "-f", "inputs[codes]=all")
-    # The next call must see this run, or it would start it once more.
+    # The next look must see this run, or it would start it once more.
     known = {r["id"] for r in runs}
     for _ in range(30):
         time.sleep(10)
         new = [r["id"] for r in listed("hpfn-bench.yml") if r["id"] not in known and r["actor"] == BOT]
         if new:
-            return print(f"Đã có lượt {new[0]}: https://github.com/{REPO}/actions/runs/{new[0]}")
-    sys.exit("Đã bấm nhưng sau 5 phút chưa thấy lượt mới")
+            return f"{why} Đã có lượt {new[0]}: https://github.com/{REPO}/actions/runs/{new[0]}"
+    raise RuntimeError("Đã bấm nhưng sau 5 phút chưa thấy lượt mới")
+
+
+def watch():
+    """Steps until the list stops or ends. An error of GitHub does not end the watch: the next look starts from what is there."""
+    end, said, bad = time.monotonic() + WATCH.total_seconds(), None, False
+    while time.monotonic() < end:
+        try:
+            if api("actions/workflows/tu-dong.yml", "--jq", "{state}")[0]["state"] != "active":
+                return print("TẠM DỪNG: workflow tu-dong đang tắt. Bật lại rồi bấm Run workflow để đi tiếp.")
+            text, bad = step(True), False
+        except Exception as e:
+            text, bad = f"LỖI, 5 phút nữa thử lại: {e}", True
+        if text != said:
+            print(f"{datetime.now():%d/%m %H:%M} UTC  {text}\n", flush=True)
+        said = text
+        if not bad and not text.startswith(("Đợi", "Bấm")):
+            return
+        time.sleep(300)
+    for left in range(9, -1, -1):
+        try:
+            api("actions/workflows/tu-dong.yml/dispatches", "--silent", "-f", "ref=main")
+            break
+        except Exception:
+            if not left:
+                raise
+            time.sleep(60)
+    print("Hết giờ của job này, đã gọi job canh kế tiếp.")
+    sys.exit(bad)
 
 
 def selftest():
@@ -147,6 +182,9 @@ def selftest():
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) == 2 else ""
-    if what not in ("xem", "chay", "selftest"):
+    if what not in ("xem", "chay", "canh", "selftest"):
         sys.exit(__doc__)
-    selftest() if what == "selftest" else main(what == "chay")
+    if what in ("xem", "chay"):
+        print(step(what == "chay"))
+    else:
+        watch() if what == "canh" else selftest()
